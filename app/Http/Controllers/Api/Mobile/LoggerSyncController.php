@@ -18,7 +18,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'info' => ['required', 'array'],
@@ -40,7 +40,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'interval_send' => ['required', 'integer', 'min:1', 'max:1440'],
@@ -68,7 +68,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'mode' => ['required', 'string', 'exists:logger_modes,slug'],
@@ -92,7 +92,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'mode' => ['required', 'string', 'exists:logger_modes,slug'],
@@ -122,7 +122,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'host' => ['required', 'string', 'max:255'],
@@ -151,7 +151,7 @@ class LoggerSyncController extends Controller
         MobileLoggerSyncService $syncService,
         int $logger
     ): JsonResponse {
-        $logger = $queryService->loggerDetail($request->user(), $logger);
+        $logger = $queryService->manageableLoggerDetail($request->user(), $logger);
 
         $validated = $request->validate([
             'diff' => ['required', 'array'],
@@ -161,7 +161,7 @@ class LoggerSyncController extends Controller
         ]);
 
         $result = $syncService->applySensorDiff($logger, $validated['diff']);
-        $updatedLogger = $queryService->loggerDetail($request->user(), $logger->id);
+        $updatedLogger = $queryService->manageableLoggerDetail($request->user(), $logger->id);
 
         return response()->json([
             'success' => true,

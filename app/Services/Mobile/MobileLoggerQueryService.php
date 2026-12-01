@@ -13,15 +13,29 @@ use Illuminate\Support\Collection;
 
 class MobileLoggerQueryService
 {
+    /**
+     * Loggers the user is allowed to SEE.
+     *
+     * Mirrors the web app's `Logger::visibleTo()`: ownership, a direct
+     * assignment on the logger, or a project-wide assignment. Keeping the two
+     * in step matters because a user who only reaches a logger through an
+     * assignment would otherwise see it on the website but not in the app.
+     */
     public function scopedLoggers(User $user): Builder
     {
-        $query = Logger::query();
+        return Logger::query()->visibleTo($user);
+    }
 
-        if (! $user->isSuperAdmin()) {
-            $query->where('user_id', $user->id);
-        }
-
-        return $query;
+    /**
+     * Loggers the user is allowed to CHANGE.
+     *
+     * Visibility alone is not enough to write: an assignment carries an access
+     * level, and only `manage` may push config to a device. Same split the web
+     * app makes between `visibleTo()` and `manageableBy()`.
+     */
+    public function manageableLoggers(User $user): Builder
+    {
+        return Logger::query()->manageableBy($user);
     }
 
     public function home(User $user): array
@@ -86,7 +100,25 @@ class MobileLoggerQueryService
 
     public function loggerDetail(User $user, int $loggerId): Logger
     {
-        return $this->scopedLoggers($user)
+        return $this->withDetailRelations($this->scopedLoggers($user))
+            ->findOrFail($loggerId);
+    }
+
+    /**
+     * Same payload as [loggerDetail], but only for loggers the user may change.
+     *
+     * Write endpoints use this so a view-only assignee gets 404 instead of
+     * silently reconfiguring someone else's device.
+     */
+    public function manageableLoggerDetail(User $user, int $loggerId): Logger
+    {
+        return $this->withDetailRelations($this->manageableLoggers($user))
+            ->findOrFail($loggerId);
+    }
+
+    private function withDetailRelations(Builder $query): Builder
+    {
+        return $query
             ->with([
                 'project',
                 'deviceModel',
@@ -94,8 +126,7 @@ class MobileLoggerQueryService
                 'integrations',
                 'activityLogs' => fn ($query) => $query->latest('created_at')->limit(20),
             ])
-            ->withCount('externalSensors')
-            ->findOrFail($loggerId);
+            ->withCount('externalSensors');
     }
 
     public function topology(User $user): Collection
