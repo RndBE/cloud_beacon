@@ -521,3 +521,104 @@ function mobileApiLogger(User $user, array $attributes = []): Logger
 
     return Logger::create(array_merge($defaults, $attributes));
 }
+
+test('mobile logger list includes loggers assigned directly to the user', function () {
+    $owner = mobileApiUser('operator', ['email' => 'owner@example.test']);
+    $assignee = mobileApiUser('operator', ['email' => 'assignee@example.test']);
+
+    $logger = mobileApiLogger($owner, ['name' => 'Shared Logger']);
+    $logger->assignedUsers()->attach($assignee->id, ['access_level' => Logger::ACCESS_VIEW]);
+
+    mobileApiGet($this, $assignee, '/api/mobile/v1/loggers')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.name', 'Shared Logger')
+        ->assertJsonPath('meta.total', 1);
+});
+
+test('mobile logger list includes loggers reached through a project assignment', function () {
+    $owner = mobileApiUser('operator', ['email' => 'owner@example.test']);
+    $assignee = mobileApiUser('operator', ['email' => 'assignee@example.test']);
+
+    $project = Project::create([
+        'user_id' => $owner->id,
+        'name' => 'Bendung Barat',
+        'code' => 'BB',
+        'color' => '#10B981',
+    ]);
+    $project->assignedUsers()->attach($assignee->id, [
+        'access_level' => Logger::ACCESS_VIEW,
+        'logger_scope' => Project::LOGGER_SCOPE_ALL,
+    ]);
+
+    mobileApiLogger($owner, ['name' => 'Project Logger', 'project_id' => $project->id]);
+    mobileApiLogger($owner, ['name' => 'Unrelated Logger']);
+
+    mobileApiGet($this, $assignee, '/api/mobile/v1/loggers')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.name', 'Project Logger');
+});
+
+test('a view-only assignee can read a logger but cannot write to it', function () {
+    $owner = mobileApiUser('operator', ['email' => 'owner@example.test']);
+    $assignee = mobileApiUser('operator', ['email' => 'assignee@example.test']);
+
+    $logger = mobileApiLogger($owner, ['name' => 'Shared Logger']);
+    $logger->assignedUsers()->attach($assignee->id, ['access_level' => Logger::ACCESS_VIEW]);
+
+    mobileApiGet($this, $assignee, '/api/mobile/v1/loggers/'.$logger->id)
+        ->assertOk()
+        ->assertJsonPath('data.summary.name', 'Shared Logger');
+
+    mobileApiPost($this, $assignee, '/api/mobile/v1/loggers/'.$logger->id.'/sync-info', [
+        'info' => mobileApiInfoPayload(),
+    ])->assertNotFound();
+});
+
+test('a manage assignee can write to an assigned logger', function () {
+    $owner = mobileApiUser('operator', ['email' => 'owner@example.test']);
+    $assignee = mobileApiUser('operator', ['email' => 'assignee@example.test']);
+
+    $logger = mobileApiLogger($owner, [
+        'name' => 'Shared Logger',
+        'device_identifier' => 'DEV-001',
+        'serial_number' => 'OLD-SN',
+    ]);
+    $logger->assignedUsers()->attach($assignee->id, ['access_level' => Logger::ACCESS_MANAGE]);
+
+    mobileApiPost($this, $assignee, '/api/mobile/v1/loggers/'.$logger->id.'/sync-info', [
+        'info' => mobileApiInfoPayload(),
+    ])
+        ->assertOk()
+        ->assertJsonPath('success', true);
+
+    expect($logger->refresh()->serial_number)->toBe('NEW-SN');
+});
+
+test('a user with no ownership and no assignment still sees nothing', function () {
+    $owner = mobileApiUser('operator', ['email' => 'owner@example.test']);
+    $stranger = mobileApiUser('operator', ['email' => 'stranger@example.test']);
+
+    $logger = mobileApiLogger($owner, ['name' => 'Private Logger']);
+
+    mobileApiGet($this, $stranger, '/api/mobile/v1/loggers')
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+
+    mobileApiGet($this, $stranger, '/api/mobile/v1/loggers/'.$logger->id)
+        ->assertNotFound();
+});
+
+/**
+ * Positional INFO frame the firmware sends, as the sync endpoint expects it.
+ */
+function mobileApiInfoPayload(): array
+{
+    return [
+        'NEW-SN', 'DEV-001', 'topic/dev', 'AA:BB:CC:DD:EE:FF',
+        '192.168.1.10', '255.255.255.0', '192.168.1.1', '8.8.8.8',
+        1, 2048, 1024, 2, 3, 4, -6.2, 106.8, 12, 12.7, 30.1, 72.5,
+        1, 6, 5, 10, 3, 1, 91, 'WEATHER',
+    ];
+}

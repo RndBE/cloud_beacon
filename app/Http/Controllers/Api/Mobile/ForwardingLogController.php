@@ -76,13 +76,11 @@ class ForwardingLogController extends Controller
 
     private function scopedLoggerIds(Request $request)
     {
-        $query = Logger::query();
-
-        if (! $request->user()->isSuperAdmin()) {
-            $query->where('user_id', $request->user()->id);
-        }
-
-        return $query->pluck('id');
+        // Same visibility rule as the web app and the rest of the mobile API:
+        // owned, directly assigned, or assigned through a project.
+        return Logger::query()
+            ->visibleTo($request->user())
+            ->pluck('id');
     }
 
     private function stats($loggerIds): array
