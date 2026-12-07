@@ -120,6 +120,9 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
     const fileRef = useRef<HTMLInputElement>(null);
     const [copiedText, copy] = useClipboard();
 
+    /** Build riset yang sedang aktif untuk model yang dialognya sedang dibuka. */
+    const activeBuild = uploadTarget?.builds.find((b) => b.isActive) ?? null;
+
     const flashMsg = flash?.success
         ? { type: 'success' as const, text: flash.success }
         : flash?.error
@@ -406,22 +409,40 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                 open={!!uploadTarget}
                 onOpenChange={(open) => !open && setUploadTarget(null)}
             >
-                <DialogContent>
-                    <form onSubmit={submitUpload}>
+                <DialogContent className="sm:max-w-md">
+                    <form onSubmit={submitUpload} className="grid gap-4 py-2">
                         <DialogHeader>
-                            <DialogTitle>
-                                Build riset {uploadTarget?.name}
-                            </DialogTitle>
+                            <DialogTitle>Upload Firmware Riset</DialogTitle>
                             <DialogDescription>
-                                File disimpan sebagai{' '}
-                                <span className="font-mono">versi.bin</span> di
-                                folder firmware yang sama dengan production.
+                                {uploadTarget?.name} · aktif{' '}
+                                {activeBuild?.version || '—'}
                             </DialogDescription>
                         </DialogHeader>
 
-                        <div className="flex flex-col gap-4 py-4">
+                        {/* Ringkasan build riset yang sedang aktif, sejajar
+                            dengan kotak "Current file" di dialog Models. */}
+                        <div className="rounded-lg border p-3 text-sm">
+                            <div className="flex items-center justify-between gap-3">
+                                <span className="text-muted-foreground">
+                                    File aktif
+                                </span>
+                                <span className="max-w-[220px] truncate font-mono text-xs">
+                                    {activeBuild?.fileName || '—'}
+                                </span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-3">
+                                <span className="text-muted-foreground">
+                                    Ukuran
+                                </span>
+                                <span className="font-mono text-xs">
+                                    {formatBytes(activeBuild?.fileSize ?? null)}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col gap-4">
                             <div className="grid gap-2">
-                                <Label htmlFor="version">Versi OTA</Label>
+                                <Label htmlFor="version">Versi OTA *</Label>
                                 <Input
                                     id="version"
                                     value={uploadForm.data.version}
@@ -450,11 +471,13 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                             </div>
 
                             <div className="grid gap-2">
-                                <Label htmlFor="firmware_file">File .bin</Label>
+                                <Label htmlFor="firmware_file">
+                                    Firmware File (.bin) *
+                                </Label>
                                 <Input
                                     id="firmware_file"
                                     type="file"
-                                    accept=".bin"
+                                    accept=".bin,application/octet-stream"
                                     ref={fileRef}
                                     onChange={(e) =>
                                         uploadForm.setData(
@@ -499,11 +522,14 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                 type="submit"
                                 disabled={
                                     uploadForm.processing ||
+                                    !uploadForm.data.version ||
                                     !uploadForm.data.firmware_file
                                 }
                             >
                                 <UploadCloud className="mr-1 size-3.5" />
-                                Unggah
+                                {uploadForm.processing
+                                    ? 'Mengunggah…'
+                                    : 'Upload Firmware'}
                             </Button>
                         </DialogFooter>
                     </form>
