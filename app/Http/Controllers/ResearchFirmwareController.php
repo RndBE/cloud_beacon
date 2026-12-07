@@ -50,7 +50,8 @@ class ResearchFirmwareController extends Controller
                 'id'                => $model->id,
                 'name'              => $model->name,
                 'productionVersion' => $model->firmware_version,
-                'versionPrefix'     => $this->versionPrefix($model),
+                'versionPrefix'     => $this->versionPrefix($model, ResearchFirmware::KIND_RISET),
+                'rescuePrefix'      => $this->versionPrefix($model, ResearchFirmware::KIND_RESCUE),
                 'builds'            => $model->researchFirmwares->map(fn (ResearchFirmware $build) => [
                     'id'           => $build->id,
                     'version'      => $build->version,
@@ -96,10 +97,11 @@ class ResearchFirmwareController extends Controller
             ]);
         }
 
-        // Device menolak GET kalau prefix model di `ver` tidak cocok dengan
-        // dirinya, jadi tolak di sini supaya kesalahan ketik tidak baru ketahuan
-        // setelah perintah terkirim ke alat di lapangan.
-        $prefix = $this->versionPrefix($model);
+        // Device menolak GET kalau prefix di `ver` tidak cocok dengan dirinya,
+        // jadi tolak di sini supaya kesalahan ketik tidak baru ketahuan setelah
+        // perintah terkirim ke alat di lapangan. Penamaan (ditetapkan tim R&D):
+        // riset `BL1100r-v2.2.3`, rescue `rescue_BL1100`.
+        $prefix = $this->versionPrefix($model, $kind);
         if (!str_starts_with(strtolower($version), strtolower($prefix))) {
             return back()->withInput()->withErrors([
                 'version' => "Versi harus diawali \"{$prefix}\" supaya diterima logger {$model->name}.",
@@ -210,11 +212,19 @@ class ResearchFirmwareController extends Controller
     }
 
     /**
-     * Prefix versi yang device harapkan untuk sebuah model, mis. "BL-1100-v".
-     * Nama model di DB sudah memakai format berstrip yang sama dengan protokol.
+     * Prefix versi untuk sebuah model dan jenis build. Nama model di DB
+     * berstrip ("BL-1100"); penamaan R&D membuang stripnya:
+     *   riset  → "BL1100r-v"  (lalu nomor versi, mis. BL1100r-v2.2.3)
+     *   rescue → "rescue_BL1100"
+     * Prefix riset sengaja berbeda dari production ("BL-1100-v"), jadi nama
+     * file riset tidak mungkin menimpa rilis production.
      */
-    private function versionPrefix(DeviceModel $model): string
+    private function versionPrefix(DeviceModel $model, string $kind): string
     {
-        return preg_replace('/[^A-Za-z0-9._-]/', '-', $model->name) . '-v';
+        $compact = preg_replace('/[^A-Za-z0-9]/', '', $model->name);
+
+        return $kind === ResearchFirmware::KIND_RESCUE
+            ? 'rescue_' . $compact
+            : $compact . 'r-v';
     }
 }

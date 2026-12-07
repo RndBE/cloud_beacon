@@ -78,8 +78,10 @@ interface ModelWithBuilds {
     id: number;
     name: string;
     productionVersion: string | null;
-    /** Prefix yang device harapkan di `ver`, mis. "BL-1100-v". */
+    /** Prefix versi riset, mis. "BL1100r-v". */
     versionPrefix: string;
+    /** Nama build rescue, mis. "rescue_BL1100". */
+    rescuePrefix: string;
     builds: ResearchBuild[];
 }
 
@@ -336,7 +338,8 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
             device_model_id: model.id,
             // Prefix diisi di depan supaya versi yang diketik pasti punya bentuk
             // yang diterima device (firmware memvalidasi prefix model di `ver`).
-            version: model.versionPrefix,
+            version:
+                kind === 'rescue' ? model.rescuePrefix : model.versionPrefix,
             kind,
             notes: '',
             firmware_file: null,
@@ -423,7 +426,8 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                     <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                     <div className="space-y-1">
                         <p className="font-medium">
-                            Nomor versi riset harus unik terhadap production.
+                            Penamaan: riset memakai <code>BL1100r-v2.2.3</code>,
+                            rescue memakai <code>rescue_BL1100</code>.
                         </p>
                         <p>
                             Logger menyusun URL unduhannya sendiri ke{' '}
@@ -432,12 +436,10 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                             </code>
                             , jadi file riset tersimpan di folder yang sama
                             dengan rilis production dan nama file wajib sama
-                            dengan versi + <code>.bin</code>. Pakai jalur versi
-                            yang dipesan untuk riset (mis.{' '}
-                            <code className="font-mono text-xs">
-                                BL-1100-v9.0.1
-                            </code>
-                            ) agar tidak menimpa rilis.
+                            dengan versi + <code>.bin</code>. Awalan{' '}
+                            <code>r-v</code> membedakan riset dari production (
+                            <code>BL-1100-v</code>), jadi file riset tidak bisa
+                            menimpa rilis.
                         </p>
                     </div>
                 </div>
@@ -583,13 +585,19 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                             e.target.value,
                                         )
                                     }
-                                    placeholder={`${uploadTarget?.versionPrefix ?? ''}9.0.1`}
+                                    placeholder={
+                                        uploadKind === 'rescue'
+                                            ? (uploadTarget?.rescuePrefix ?? '')
+                                            : `${uploadTarget?.versionPrefix ?? ''}2.2.3`
+                                    }
                                     className="font-mono"
                                 />
                                 <p className="text-xs text-muted-foreground">
                                     Harus diawali{' '}
                                     <span className="font-mono">
-                                        {uploadTarget?.versionPrefix}
+                                        {uploadKind === 'rescue'
+                                            ? uploadTarget?.rescuePrefix
+                                            : uploadTarget?.versionPrefix}
                                     </span>{' '}
                                     — device menolak versi yang prefix modelnya
                                     tidak cocok.
