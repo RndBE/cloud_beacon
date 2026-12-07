@@ -42,7 +42,6 @@ class ResearchFirmwareController extends Controller
         $models = DeviceModel::with([
             'researchFirmwares' => fn ($query) => $query
                 ->with('uploader:id,name')
-                ->withCount('loggers')
                 ->orderByDesc('created_at'),
         ])
             ->orderBy('name')
@@ -60,7 +59,6 @@ class ResearchFirmwareController extends Controller
                     'fileUrl'      => asset($build->file_path),
                     'notes'        => $build->notes,
                     'isActive'     => $build->is_active,
-                    'pinnedCount'  => $build->loggers_count,
                     'uploaderName' => $build->uploader?->name,
                     'createdAt'    => $build->created_at?->format('Y-m-d H:i'),
                 ])->values(),
