@@ -9,7 +9,7 @@ import {
     Trash2,
     UploadCloud,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -33,13 +33,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
 import {
     Table,
     TableBody,
@@ -84,21 +77,8 @@ interface ModelWithBuilds {
     builds: ResearchBuild[];
 }
 
-interface LoggerRow {
-    id: number;
-    name: string;
-    deviceIdentifier: string | null;
-    model: string | null;
-    status: string | null;
-    firmwareVersion: string | null;
-    channel: 'production' | 'research';
-    pinnedBuildId: number | null;
-    pinnedVersion: string | null;
-}
-
 interface PageProps {
     models: ModelWithBuilds[];
-    loggers: LoggerRow[];
 }
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -115,7 +95,7 @@ function formatBytes(bytes: number | null) {
     return `${(kb / 1024).toFixed(1)} MB`;
 }
 
-export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
+export default function ResearchFirmwareIndex({ models }: PageProps) {
     const { flash } = usePage<{
         flash: { success?: string; error?: string };
     }>().props;
@@ -125,7 +105,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
     const [deleteTarget, setDeleteTarget] = useState<ResearchBuild | null>(
         null,
     );
-    const [channelTarget, setChannelTarget] = useState<LoggerRow | null>(null);
     const fileRef = useRef<HTMLInputElement>(null);
 
     const flashMsg = flash?.success
@@ -133,11 +112,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
         : flash?.error
           ? { type: 'error' as const, text: flash.error }
           : null;
-
-    const researchLoggers = useMemo(
-        () => loggers.filter((l) => l.channel === 'research'),
-        [loggers],
-    );
 
     const uploadForm = useForm<{
         device_model_id: number | null;
@@ -149,14 +123,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
         version: '',
         notes: '',
         firmware_file: null,
-    });
-
-    const channelForm = useForm<{
-        channel: 'production' | 'research';
-        research_firmware_id: number | null;
-    }>({
-        channel: 'production',
-        research_firmware_id: null,
     });
 
     function openUpload(model: ModelWithBuilds) {
@@ -203,33 +169,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
             onSuccess: () => setDeleteTarget(null),
         });
     }
-
-    function openChannel(logger: LoggerRow) {
-        channelForm.clearErrors();
-        channelForm.setData({
-            channel: logger.channel,
-            research_firmware_id: logger.pinnedBuildId,
-        });
-        setChannelTarget(logger);
-    }
-
-    function submitChannel(e: React.FormEvent) {
-        e.preventDefault();
-        if (!channelTarget) return;
-        channelForm.post(
-            `/production/research-firmware/loggers/${channelTarget.id}/channel`,
-            {
-                preserveScroll: true,
-                onSuccess: () => setChannelTarget(null),
-            },
-        );
-    }
-
-    /** Build riset yang cocok untuk model logger yang sedang diatur. */
-    const buildsForChannelTarget = useMemo(() => {
-        if (!channelTarget) return [];
-        return models.find((m) => m.name === channelTarget.model)?.builds ?? [];
-    }, [channelTarget, models]);
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
@@ -431,121 +370,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
                         </Card>
                     ))}
                 </div>
-
-                {/* ─── Logger di kanal riset ─────────────────────────── */}
-                <Card>
-                    <CardContent className="flex flex-col gap-4 p-4 md:p-5">
-                        <div>
-                            <h2 className="text-lg font-semibold">
-                                Logger di kanal riset
-                            </h2>
-                            <p className="text-sm text-muted-foreground">
-                                Unit yang mengambil OTA dari build riset, bukan
-                                dari rilis production.
-                            </p>
-                        </div>
-
-                        {researchLoggers.length === 0 ? (
-                            <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-                                Belum ada logger di kanal riset.
-                            </p>
-                        ) : (
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHead>Logger</TableHead>
-                                        <TableHead>Model</TableHead>
-                                        <TableHead>Firmware jalan</TableHead>
-                                        <TableHead>Target riset</TableHead>
-                                        <TableHead className="text-right">
-                                            Aksi
-                                        </TableHead>
-                                    </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                    {researchLoggers.map((logger) => (
-                                        <TableRow key={logger.id}>
-                                            <TableCell>
-                                                <span className="text-sm font-medium">
-                                                    {logger.name}
-                                                </span>
-                                                <span className="block font-mono text-xs text-muted-foreground">
-                                                    {logger.deviceIdentifier ||
-                                                        '—'}
-                                                </span>
-                                            </TableCell>
-                                            <TableCell className="text-xs">
-                                                {logger.model || '—'}
-                                            </TableCell>
-                                            <TableCell className="font-mono text-xs">
-                                                {logger.firmwareVersion || '—'}
-                                            </TableCell>
-                                            <TableCell className="text-xs">
-                                                {logger.pinnedVersion ? (
-                                                    <span className="inline-flex items-center gap-1 font-mono">
-                                                        <Pin className="size-3" />
-                                                        {logger.pinnedVersion}
-                                                    </span>
-                                                ) : (
-                                                    <span className="text-muted-foreground">
-                                                        build aktif
-                                                    </span>
-                                                )}
-                                            </TableCell>
-                                            <TableCell className="text-right">
-                                                <Button
-                                                    size="sm"
-                                                    variant="outline"
-                                                    onClick={() =>
-                                                        openChannel(logger)
-                                                    }
-                                                >
-                                                    Atur kanal
-                                                </Button>
-                                            </TableCell>
-                                        </TableRow>
-                                    ))}
-                                </TableBody>
-                            </Table>
-                        )}
-
-                        <div className="border-t pt-4">
-                            <Label className="text-xs text-muted-foreground">
-                                Pindahkan logger ke kanal riset
-                            </Label>
-                            <div className="mt-2 max-w-md">
-                                <Select
-                                    value=""
-                                    onValueChange={(value) => {
-                                        const logger = loggers.find(
-                                            (l) => String(l.id) === value,
-                                        );
-                                        if (logger) openChannel(logger);
-                                    }}
-                                >
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="Pilih logger…" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {loggers
-                                            .filter(
-                                                (l) => l.channel !== 'research',
-                                            )
-                                            .map((logger) => (
-                                                <SelectItem
-                                                    key={logger.id}
-                                                    value={String(logger.id)}
-                                                >
-                                                    {logger.name} ·{' '}
-                                                    {logger.model || '—'}
-                                                </SelectItem>
-                                            ))}
-                                    </SelectContent>
-                                </Select>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
             </div>
 
             {/* ─── Dialog unggah build riset ─────────────────────────── */}
@@ -651,139 +475,6 @@ export default function ResearchFirmwareIndex({ models, loggers }: PageProps) {
                             >
                                 <UploadCloud className="mr-1 size-3.5" />
                                 Unggah
-                            </Button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
-
-            {/* ─── Dialog atur kanal logger ──────────────────────────── */}
-            <Dialog
-                open={!!channelTarget}
-                onOpenChange={(open) => !open && setChannelTarget(null)}
-            >
-                <DialogContent>
-                    <form onSubmit={submitChannel}>
-                        <DialogHeader>
-                            <DialogTitle>
-                                Kanal firmware {channelTarget?.name}
-                            </DialogTitle>
-                            <DialogDescription>
-                                Menentukan firmware mana yang ditawarkan ke unit
-                                ini saat update OTA.
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        <div className="flex flex-col gap-4 py-4">
-                            <div className="grid gap-2">
-                                <Label>Kanal</Label>
-                                <Select
-                                    value={channelForm.data.channel}
-                                    onValueChange={(value) =>
-                                        channelForm.setData({
-                                            channel: value as
-                                                | 'production'
-                                                | 'research',
-                                            research_firmware_id:
-                                                value === 'research'
-                                                    ? channelForm.data
-                                                          .research_firmware_id
-                                                    : null,
-                                        })
-                                    }
-                                >
-                                    <SelectTrigger>
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="production">
-                                            Production
-                                        </SelectItem>
-                                        <SelectItem value="research">
-                                            Riset
-                                        </SelectItem>
-                                    </SelectContent>
-                                </Select>
-                            </div>
-
-                            {channelForm.data.channel === 'research' && (
-                                <div className="grid gap-2">
-                                    <Label>Build</Label>
-                                    <Select
-                                        value={
-                                            channelForm.data
-                                                .research_firmware_id
-                                                ? String(
-                                                      channelForm.data
-                                                          .research_firmware_id,
-                                                  )
-                                                : 'active'
-                                        }
-                                        onValueChange={(value) =>
-                                            channelForm.setData(
-                                                'research_firmware_id',
-                                                value === 'active'
-                                                    ? null
-                                                    : Number(value),
-                                            )
-                                        }
-                                    >
-                                        <SelectTrigger>
-                                            <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectItem value="active">
-                                                Ikut build riset aktif
-                                            </SelectItem>
-                                            {buildsForChannelTarget.map(
-                                                (build) => (
-                                                    <SelectItem
-                                                        key={build.id}
-                                                        value={String(build.id)}
-                                                    >
-                                                        {build.version}
-                                                        {build.isActive
-                                                            ? ' (aktif)'
-                                                            : ''}
-                                                    </SelectItem>
-                                                ),
-                                            )}
-                                        </SelectContent>
-                                    </Select>
-                                    {buildsForChannelTarget.length === 0 && (
-                                        <p className="text-xs text-amber-600">
-                                            Belum ada build riset untuk model{' '}
-                                            {channelTarget?.model || '—'}. Unit
-                                            ini tidak akan mendapat tawaran
-                                            update sampai ada build.
-                                        </p>
-                                    )}
-                                    {channelForm.errors
-                                        .research_firmware_id && (
-                                        <p className="text-xs text-destructive">
-                                            {
-                                                channelForm.errors
-                                                    .research_firmware_id
-                                            }
-                                        </p>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-
-                        <DialogFooter>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setChannelTarget(null)}
-                            >
-                                Batal
-                            </Button>
-                            <Button
-                                type="submit"
-                                disabled={channelForm.processing}
-                            >
-                                Simpan
                             </Button>
                         </DialogFooter>
                     </form>

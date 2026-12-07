@@ -2,9 +2,7 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\ActivityLog;
 use App\Models\DeviceModel;
-use App\Models\Logger;
 use App\Models\ResearchFirmware;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -17,8 +15,12 @@ use Inertia\Response;
  *
  * Halaman model (`production/models`) memegang SATU slot firmware per model:
  * rilis yang dipakai semua unit lapangan. Halaman ini memegang build percobaan
- * R&D: banyak build hidup berdampingan, satu ditandai aktif, dan tiap logger
- * boleh dipindah ke kanal riset satu per satu.
+ * R&D: banyak build hidup berdampingan, satu ditandai aktif.
+ *
+ * Halaman ini TIDAK memasang firmware ke logger. Tugasnya berhenti di
+ * menerbitkan file .bin di folder yang device unduh, lalu menampilkan versi
+ * dan nama filenya; tim R&D yang mengirim sendiri perintah OTA lewat MQTT
+ * ke unit uji. Karena itu tidak ada pemindahan kanal per logger di sini.
  *
  * Semua route di sini dijaga `permission:production.firmware-research`, yang
  * sengaja tidak diberikan ke role mana pun — jadi praktis superadmin-only.
@@ -64,27 +66,8 @@ class ResearchFirmwareController extends Controller
                 ])->values(),
             ]);
 
-        // 59 logger di produksi saat ini — cukup kecil untuk dikirim utuh, jadi
-        // pemilihan unit bisa dilakukan di klien tanpa endpoint pencarian.
-        $loggers = Logger::query()
-            ->with('researchFirmware:id,version')
-            ->orderBy('name')
-            ->get()
-            ->map(fn (Logger $logger) => [
-                'id'               => $logger->id,
-                'name'             => $logger->name,
-                'deviceIdentifier' => $logger->device_identifier,
-                'model'            => $logger->model,
-                'status'           => $logger->status,
-                'firmwareVersion'  => $logger->firmware_version,
-                'channel'          => $logger->firmware_channel ?: Logger::FIRMWARE_CHANNEL_PRODUCTION,
-                'pinnedBuildId'    => $logger->research_firmware_id,
-                'pinnedVersion'    => $logger->researchFirmware?->version,
-            ]);
-
         return Inertia::render('production/research-firmware', [
-            'models'  => $models,
-            'loggers' => $loggers,
+            'models' => $models,
         ]);
     }
 
@@ -193,57 +176,6 @@ class ResearchFirmwareController extends Controller
         $build->delete();
 
         return back()->with('success', "Build riset {$version} dihapus.");
-    }
-
-    /**
-     * Pindahkan satu logger antara kanal production dan riset, dan (opsional)
-     * pin ke build riset tertentu.
-     */
-    public function updateLoggerChannel(Request $request, int $loggerId): RedirectResponse
-    {
-        $validated = $request->validate([
-            'channel'              => 'required|string|in:' . implode(',', Logger::FIRMWARE_CHANNELS),
-            'research_firmware_id' => 'nullable|integer|exists:research_firmwares,id',
-        ]);
-
-        $logger  = Logger::findOrFail($loggerId);
-        $channel = $validated['channel'];
-        $buildId = $channel === Logger::FIRMWARE_CHANNEL_RESEARCH
-            ? ($validated['research_firmware_id'] ?? null)
-            : null;
-
-        if ($buildId) {
-            $build = ResearchFirmware::findOrFail($buildId);
-            // Memin unit ke build model lain akan menghasilkan perintah OTA yang
-            // pasti ditolak device (validasi prefix model), jadi cegah di sini.
-            if ($build->deviceModel?->name !== $logger->model) {
-                return back()->withErrors([
-                    'research_firmware_id' => "Build {$build->version} bukan untuk model {$logger->model}.",
-                ]);
-            }
-        }
-
-        $from = $logger->firmware_channel ?: Logger::FIRMWARE_CHANNEL_PRODUCTION;
-
-        $logger->update([
-            'firmware_channel'     => $channel,
-            'research_firmware_id' => $buildId,
-        ]);
-
-        // Memindahkan unit lapangan ke firmware yang belum dirilis adalah
-        // keputusan yang perlu jejak, bukan sekadar perubahan baris tabel.
-        ActivityLog::create([
-            'logger_id'  => $logger->id,
-            'action'     => 'firmware_channel_changed',
-            'status'     => 'success',
-            'level'      => $channel === Logger::FIRMWARE_CHANNEL_RESEARCH ? 'warning' : 'info',
-            'message'    => "Kanal firmware {$from} → {$channel}"
-                . ($buildId ? ' (pin ke build #' . $buildId . ')' : '')
-                . ' oleh ' . (auth()->user()?->name ?? 'sistem'),
-            'created_at' => now(),
-        ]);
-
-        return back()->with('success', "Kanal firmware {$logger->name} diubah ke {$channel}.");
     }
 
     /**

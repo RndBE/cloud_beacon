@@ -251,9 +251,6 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('production/research-firmware/{id}', [ResearchFirmwareController::class, 'destroy'])
         ->middleware('permission:production.firmware-research')
         ->name('production.research-firmware.destroy');
-    Route::post('production/research-firmware/loggers/{logger}/channel', [ResearchFirmwareController::class, 'updateLoggerChannel'])
-        ->middleware('permission:production.firmware-research')
-        ->name('production.research-firmware.logger-channel');
 
     // Mode profile catalogue — the sensor/slave templates the Mode Profile Wizard writes to loggers.
     Route::get('production/mode-profiles', [ModeProfileAdminController::class, 'index'])
