@@ -32,6 +32,12 @@ class RolePermissionSeeder extends Seeder
             // Separate from production.view: these templates are written to real devices, so being
             // allowed to look at the production registry must not imply being allowed to edit them.
             ['name' => 'production.mode-profiles', 'display_name' => 'Manage Mode Profiles', 'group' => 'Production'],
+            // Firmware riset: build percobaan R&D yang bisa dipasang ke logger nyata.
+            // Sengaja TIDAK diberikan ke role mana pun di bawah — superadmin sudah
+            // melewati pengecekan permission lewat User::hasPermission(), jadi
+            // membiarkannya tidak ter-sync membuat fitur ini superadmin-only tanpa
+            // perlu middleware role baru.
+            ['name' => 'production.firmware-research', 'display_name' => 'Manage Research Firmware', 'group' => 'Production'],
 
             // Topology
             ['name' => 'topology.view', 'display_name' => 'View Topology', 'group' => 'Topology'],
@@ -80,13 +86,19 @@ class RolePermissionSeeder extends Seeder
         );
         $superadmin->permissions()->sync($allPermissions->pluck('id'));
 
-        // Admin — all except production.delete
+        // Admin — all except production.delete and the research firmware channel.
+        // Research builds are unreleased code flashed onto real hardware; keeping
+        // them superadmin-only is the whole point, so admin must be excluded here
+        // too or the blanket sync below would hand the permission straight over.
         $admin = Role::firstOrCreate(
             ['name' => 'admin'],
             ['display_name' => 'Admin', 'description' => 'Administrative access']
         );
         $admin->permissions()->sync(
-            $allPermissions->where('name', '!=', 'production.delete')->pluck('id')
+            $allPermissions->whereNotIn('name', [
+                'production.delete',
+                'production.firmware-research',
+            ])->pluck('id')
         );
 
         // Operator — dashboard, loggers (view/create), topology, mqtt, production check-serial
