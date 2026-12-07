@@ -143,9 +143,39 @@ class DeviceModelController extends Controller
             mkdir($directory, 0755, true);
         }
 
-        $originalName = $this->sanitizeFirmwareFilename($file->getClientOriginalName());
+        // Nama file diturunkan dari VERSI, bukan dari nama file yang diunggah.
+        //
+        // Sebelumnya nama file = "{model}-{nama file pengunggah}", sehingga hasil
+        // akhirnya bergantung pada penamaan file di laptop masing-masing. Isi
+        // public/firmware/models/ menunjukkan akibatnya: BL-1100-BL-1100-v2.0.1.bin
+        // (prefix dobel), BL-1100-BL1100-v2.0.0.bin, BL-1100-BL-1100v1-0-2.bin dan
+        // BL-1100-Riset_Aplikasi.bin — semuanya ditolak logger, karena protokol
+        // §3.26 mewajibkan `ver` berbentuk {model}-vX.Y.Z dan `file` sama persis
+        // dengan `ver + ".bin"`.
+        //
+        // Untuk alur yang sudah benar hasilnya tidak berubah: mengetik "v2.2.6"
+        // tetap menghasilkan BL-1100-v2.2.6.bin, apa pun nama file aslinya.
         $modelPrefix = preg_replace('/[^A-Za-z0-9._-]/', '-', $model->name) ?: 'model';
-        $filename = $modelPrefix . '-' . $originalName;
+        $version = trim($validated['firmware_version']);
+
+        // Pengguna yang terlanjur mengetik nama model di depan versi tidak lagi
+        // menghasilkan prefix dobel.
+        $version = preg_replace('/^' . preg_quote($modelPrefix, '/') . '-?/i', '', $version);
+        $version = ltrim($version, '-');
+
+        // "2.2.7" diperlakukan sama dengan "v2.2.7" — hurufnya wajib ada di nama
+        // file, tapi tidak perlu dipersoalkan ke pengguna.
+        if (preg_match('/^\d/', $version)) {
+            $version = 'v' . $version;
+        }
+
+        if (!preg_match('/^v\d+(\.\d+)+$/i', $version)) {
+            return back()->withInput()->withErrors([
+                'firmware_version' => 'Versi harus berbentuk vX.Y.Z, misalnya v2.2.7, supaya nama filenya diterima logger.',
+            ]);
+        }
+
+        $filename = $modelPrefix . '-' . $version . '.bin';
         $targetPath = $directory . DIRECTORY_SEPARATOR . $filename;
 
         // Kalau nama file sama / sudah ada, timpa file lama (bukan tambah baru)
@@ -159,7 +189,7 @@ class DeviceModelController extends Controller
         $fileSize = filesize($targetPath) ?: null;
 
         $model->update([
-            'firmware_version' => $validated['firmware_version'],
+            'firmware_version' => $version,
             'firmware_file_path' => $relativePath,
             'firmware_file_name' => $filename,
             'firmware_file_size' => $fileSize,
@@ -171,10 +201,10 @@ class DeviceModelController extends Controller
             'user_id' => auth()->id(),
             'action' => 'firmware_updated',
             'from_version' => $fromVersion,
-            'to_version' => $validated['firmware_version'],
+            'to_version' => $version,
             'file_name' => $filename,
             'file_size' => $fileSize,
-            'message' => "Firmware OTA model {$model->name} updated from " . ($fromVersion ?: 'none') . " to {$validated['firmware_version']}.",
+            'message' => "Firmware OTA model {$model->name} updated from " . ($fromVersion ?: 'none') . " to {$version}.",
         ]);
 
         return redirect()->route('production.models.index')->with('success', 'Firmware OTA model updated successfully.');
@@ -276,14 +306,6 @@ class DeviceModelController extends Controller
         }
 
         return $directory . '/' . $filename;
-    }
-
-    private function sanitizeFirmwareFilename(string $filename): string
-    {
-        $filename = basename($filename);
-        $filename = preg_replace('/[^A-Za-z0-9._-]/', '-', $filename) ?: 'firmware.bin';
-
-        return str_ends_with(strtolower($filename), '.bin') ? $filename : $filename . '.bin';
     }
 
     private function findDeviceModel(string $modelName): ?DeviceModel
