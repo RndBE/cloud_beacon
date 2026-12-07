@@ -1,10 +1,11 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
+    Check,
     CheckCircle2,
+    Copy,
     Download,
     FlaskConical,
-    Pin,
     Plus,
     Trash2,
     UploadCloud,
@@ -42,6 +43,7 @@ import {
     TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { useClipboard } from '@/hooks/use-clipboard';
 import AppLayout from '@/layouts/app-layout';
 import type { BreadcrumbItem } from '@/types';
 
@@ -63,7 +65,6 @@ interface ResearchBuild {
     fileUrl: string;
     notes: string | null;
     isActive: boolean;
-    pinnedCount: number;
     uploaderName: string | null;
     createdAt: string | null;
 }
@@ -87,6 +88,17 @@ const breadcrumbs: BreadcrumbItem[] = [
     { title: 'Firmware Riset', href: '/production/research-firmware' },
 ];
 
+/**
+ * Perintah OTA GET yang tim R&D publish ke unit uji — persis bentuk yang
+ * diharapkan firmware (protokol §3.26): `file` wajib `ver + ".bin"`, dan device
+ * menyusun sendiri URL-nya dari `/firmware/models/{file}`.
+ */
+function otaGetCommand(build: ResearchBuild) {
+    return JSON.stringify({
+        OTA: { cmd: 'GET', ver: build.version, file: build.fileName },
+    });
+}
+
 function formatBytes(bytes: number | null) {
     if (!bytes) return '—';
     if (bytes < 1024) return `${bytes} B`;
@@ -106,6 +118,7 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
         null,
     );
     const fileRef = useRef<HTMLInputElement>(null);
+    const [copiedText, copy] = useClipboard();
 
     const flashMsg = flash?.success
         ? { type: 'success' as const, text: flash.success }
@@ -259,10 +272,10 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                         <TableHeader>
                                             <TableRow>
                                                 <TableHead>Versi</TableHead>
+                                                <TableHead>File</TableHead>
                                                 <TableHead>Catatan</TableHead>
                                                 <TableHead>Ukuran</TableHead>
                                                 <TableHead>Diunggah</TableHead>
-                                                <TableHead>Dipin</TableHead>
                                                 <TableHead className="text-right">
                                                     Aksi
                                                 </TableHead>
@@ -284,6 +297,11 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                                             )}
                                                         </div>
                                                     </TableCell>
+                                                    <TableCell>
+                                                        <span className="font-mono text-xs select-all">
+                                                            {build.fileName}
+                                                        </span>
+                                                    </TableCell>
                                                     <TableCell className="max-w-xs text-xs text-muted-foreground">
                                                         {build.notes || '—'}
                                                     </TableCell>
@@ -302,19 +320,6 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                                             </span>
                                                         )}
                                                     </TableCell>
-                                                    <TableCell className="text-xs">
-                                                        {build.pinnedCount >
-                                                        0 ? (
-                                                            <span className="inline-flex items-center gap-1">
-                                                                <Pin className="size-3" />
-                                                                {
-                                                                    build.pinnedCount
-                                                                }
-                                                            </span>
-                                                        ) : (
-                                                            '—'
-                                                        )}
-                                                    </TableCell>
                                                     <TableCell>
                                                         <div className="flex items-center justify-end gap-1">
                                                             {!build.isActive && (
@@ -331,6 +336,30 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                                                     aktif
                                                                 </Button>
                                                             )}
+                                                            <Button
+                                                                size="icon"
+                                                                variant="ghost"
+                                                                aria-label={`Salin perintah OTA ${build.version}`}
+                                                                title={otaGetCommand(
+                                                                    build,
+                                                                )}
+                                                                onClick={() =>
+                                                                    copy(
+                                                                        otaGetCommand(
+                                                                            build,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                            >
+                                                                {copiedText ===
+                                                                otaGetCommand(
+                                                                    build,
+                                                                ) ? (
+                                                                    <Check className="size-4 text-emerald-600" />
+                                                                ) : (
+                                                                    <Copy className="size-4" />
+                                                                )}
+                                                            </Button>
                                                             <Button
                                                                 size="icon"
                                                                 variant="ghost"
