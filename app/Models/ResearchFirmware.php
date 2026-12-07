@@ -25,6 +25,9 @@ class ResearchFirmware extends Model
     protected $fillable = [
         'device_model_id',
         'version',
+        'kind',
+        'sha256',
+        'known_good',
         'file_name',
         'file_path',
         'file_size',
@@ -36,8 +39,17 @@ class ResearchFirmware extends Model
     protected function casts(): array
     {
         return [
-            'is_active' => 'boolean',
+            'is_active'  => 'boolean',
+            'known_good' => 'boolean',
         ];
+    }
+
+    public const KIND_RISET  = 'riset';
+    public const KIND_RESCUE = 'rescue';
+
+    public function isRescue(): bool
+    {
+        return $this->kind === self::KIND_RESCUE;
     }
 
     public function deviceModel(): BelongsTo

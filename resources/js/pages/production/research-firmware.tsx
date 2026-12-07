@@ -6,6 +6,8 @@ import {
     Copy,
     Download,
     FlaskConical,
+    LifeBuoy,
+    ShieldCheck,
     Plus,
     Trash2,
     UploadCloud,
@@ -60,6 +62,9 @@ import type { BreadcrumbItem } from '@/types';
 interface ResearchBuild {
     id: number;
     version: string;
+    kind: 'riset' | 'rescue';
+    sha256: string | null;
+    knownGood: boolean;
     fileName: string;
     fileSize: number | null;
     fileUrl: string;
@@ -107,6 +112,182 @@ function formatBytes(bytes: number | null) {
     return `${(kb / 1024).toFixed(1)} MB`;
 }
 
+interface BuildSectionProps {
+    builds: ResearchBuild[];
+    rescue: boolean;
+    emptyText: string;
+    onActivate: (b: ResearchBuild) => void;
+    onDelete: (b: ResearchBuild) => void;
+    onKnownGood: (b: ResearchBuild) => void;
+    copy: (text: string) => void;
+    copiedText: string | null;
+}
+
+/** Tabel build; dipakai dua kali: build riset dan ruang rescue. */
+function BuildSection({
+    builds,
+    rescue,
+    emptyText,
+    onActivate,
+    onDelete,
+    onKnownGood,
+    copy,
+    copiedText,
+}: BuildSectionProps) {
+    if (builds.length === 0) {
+        return (
+            <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+                {emptyText}
+            </p>
+        );
+    }
+    return (
+        <Table>
+            <TableHeader>
+                <TableRow>
+                    <TableHead>Versi</TableHead>
+                    <TableHead>File</TableHead>
+                    <TableHead>SHA-256</TableHead>
+                    <TableHead>Catatan</TableHead>
+                    <TableHead>Ukuran</TableHead>
+                    <TableHead>Diunggah</TableHead>
+                    <TableHead className="text-right">Aksi</TableHead>
+                </TableRow>
+            </TableHeader>
+            <TableBody>
+                {builds.map((build) => (
+                    <TableRow key={build.id}>
+                        <TableCell>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm">
+                                    {build.version}
+                                </span>
+                                {build.isActive && (
+                                    <Badge className="gap-1">
+                                        <CheckCircle2 className="size-3" />
+                                        Aktif
+                                    </Badge>
+                                )}
+                                {build.knownGood ? (
+                                    <Badge
+                                        variant="outline"
+                                        className="gap-1 border-emerald-500/40 text-emerald-700"
+                                    >
+                                        <ShieldCheck className="size-3" />
+                                        Known-good
+                                    </Badge>
+                                ) : (
+                                    rescue && (
+                                        <Badge
+                                            variant="outline"
+                                            className="gap-1 border-red-500/40 text-red-700"
+                                        >
+                                            <AlertTriangle className="size-3" />
+                                            Belum diuji
+                                        </Badge>
+                                    )
+                                )}
+                            </div>
+                        </TableCell>
+                        <TableCell>
+                            <span className="font-mono text-xs select-all">
+                                {build.fileName}
+                            </span>
+                        </TableCell>
+                        <TableCell>
+                            {build.sha256 ? (
+                                <button
+                                    type="button"
+                                    className="font-mono text-xs text-muted-foreground hover:text-foreground"
+                                    title={`${build.sha256} (klik untuk salin)`}
+                                    onClick={() => copy(build.sha256 as string)}
+                                >
+                                    {copiedText === build.sha256
+                                        ? 'tersalin'
+                                        : `${build.sha256.slice(0, 12)}…`}
+                                </button>
+                            ) : (
+                                '—'
+                            )}
+                        </TableCell>
+                        <TableCell className="max-w-xs text-xs text-muted-foreground">
+                            {build.notes || '—'}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                            {formatBytes(build.fileSize)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                            {build.createdAt || '—'}
+                            {build.uploaderName && (
+                                <span className="block">
+                                    {build.uploaderName}
+                                </span>
+                            )}
+                        </TableCell>
+                        <TableCell>
+                            <div className="flex items-center justify-end gap-1">
+                                {!rescue && !build.isActive && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => onActivate(build)}
+                                    >
+                                        Jadikan aktif
+                                    </Button>
+                                )}
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => onKnownGood(build)}
+                                >
+                                    {build.knownGood
+                                        ? 'Lepas known-good'
+                                        : 'Tandai known-good'}
+                                </Button>
+                                <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    aria-label={`Salin perintah OTA ${build.version}`}
+                                    title={otaGetCommand(build)}
+                                    onClick={() => copy(otaGetCommand(build))}
+                                >
+                                    {copiedText === otaGetCommand(build) ? (
+                                        <Check className="size-4 text-emerald-600" />
+                                    ) : (
+                                        <Copy className="size-4" />
+                                    )}
+                                </Button>
+                                <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    asChild
+                                    aria-label={`Unduh ${build.version}`}
+                                >
+                                    <a
+                                        href={build.fileUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                    >
+                                        <Download className="size-4" />
+                                    </a>
+                                </Button>
+                                <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    aria-label={`Hapus ${build.version}`}
+                                    onClick={() => onDelete(build)}
+                                >
+                                    <Trash2 className="size-4 text-destructive" />
+                                </Button>
+                            </div>
+                        </TableCell>
+                    </TableRow>
+                ))}
+            </TableBody>
+        </Table>
+    );
+}
+
 export default function ResearchFirmwareIndex({ models }: PageProps) {
     const { flash } = usePage<{
         flash: { success?: string; error?: string };
@@ -117,6 +298,8 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
     const [deleteTarget, setDeleteTarget] = useState<ResearchBuild | null>(
         null,
     );
+    const [uploadKind, setUploadKind] = useState<'riset' | 'rescue'>('riset');
+    const [deleteConfirm, setDeleteConfirm] = useState('');
     const fileRef = useRef<HTMLInputElement>(null);
     const [copiedText, copy] = useClipboard();
 
@@ -132,22 +315,29 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
     const uploadForm = useForm<{
         device_model_id: number | null;
         version: string;
+        kind: 'riset' | 'rescue';
         notes: string;
         firmware_file: File | null;
     }>({
         device_model_id: null,
         version: '',
+        kind: 'riset',
         notes: '',
         firmware_file: null,
     });
 
-    function openUpload(model: ModelWithBuilds) {
+    function openUpload(
+        model: ModelWithBuilds,
+        kind: 'riset' | 'rescue' = 'riset',
+    ) {
+        setUploadKind(kind);
         uploadForm.clearErrors();
         uploadForm.setData({
             device_model_id: model.id,
             // Prefix diisi di depan supaya versi yang diketik pasti punya bentuk
             // yang diterima device (firmware memvalidasi prefix model di `ver`).
             version: model.versionPrefix,
+            kind,
             notes: '',
             firmware_file: null,
         });
@@ -178,11 +368,23 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
         );
     }
 
+    function toggleKnownGood(build: ResearchBuild) {
+        router.post(
+            `/production/research-firmware/${build.id}/known-good`,
+            {},
+            { preserveScroll: true },
+        );
+    }
+
     function confirmDelete() {
         if (!deleteTarget) return;
         router.delete(`/production/research-firmware/${deleteTarget.id}`, {
+            data: { confirm: deleteConfirm },
             preserveScroll: true,
-            onSuccess: () => setDeleteTarget(null),
+            onSuccess: () => {
+                setDeleteTarget(null);
+                setDeleteConfirm('');
+            },
         });
     }
 
@@ -266,138 +468,53 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                                     </Button>
                                 </div>
 
-                                {model.builds.length === 0 ? (
-                                    <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-                                        Belum ada build riset untuk model ini.
-                                    </p>
-                                ) : (
-                                    <Table>
-                                        <TableHeader>
-                                            <TableRow>
-                                                <TableHead>Versi</TableHead>
-                                                <TableHead>File</TableHead>
-                                                <TableHead>Catatan</TableHead>
-                                                <TableHead>Ukuran</TableHead>
-                                                <TableHead>Diunggah</TableHead>
-                                                <TableHead className="text-right">
-                                                    Aksi
-                                                </TableHead>
-                                            </TableRow>
-                                        </TableHeader>
-                                        <TableBody>
-                                            {model.builds.map((build) => (
-                                                <TableRow key={build.id}>
-                                                    <TableCell>
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="font-mono text-sm">
-                                                                {build.version}
-                                                            </span>
-                                                            {build.isActive && (
-                                                                <Badge className="gap-1">
-                                                                    <CheckCircle2 className="size-3" />
-                                                                    Aktif
-                                                                </Badge>
-                                                            )}
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <span className="font-mono text-xs select-all">
-                                                            {build.fileName}
-                                                        </span>
-                                                    </TableCell>
-                                                    <TableCell className="max-w-xs text-xs text-muted-foreground">
-                                                        {build.notes || '—'}
-                                                    </TableCell>
-                                                    <TableCell className="text-xs">
-                                                        {formatBytes(
-                                                            build.fileSize,
-                                                        )}
-                                                    </TableCell>
-                                                    <TableCell className="text-xs text-muted-foreground">
-                                                        {build.createdAt || '—'}
-                                                        {build.uploaderName && (
-                                                            <span className="block">
-                                                                {
-                                                                    build.uploaderName
-                                                                }
-                                                            </span>
-                                                        )}
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <div className="flex items-center justify-end gap-1">
-                                                            {!build.isActive && (
-                                                                <Button
-                                                                    size="sm"
-                                                                    variant="outline"
-                                                                    onClick={() =>
-                                                                        activate(
-                                                                            build,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    Jadikan
-                                                                    aktif
-                                                                </Button>
-                                                            )}
-                                                            <Button
-                                                                size="icon"
-                                                                variant="ghost"
-                                                                aria-label={`Salin perintah OTA ${build.version}`}
-                                                                title={otaGetCommand(
-                                                                    build,
-                                                                )}
-                                                                onClick={() =>
-                                                                    copy(
-                                                                        otaGetCommand(
-                                                                            build,
-                                                                        ),
-                                                                    )
-                                                                }
-                                                            >
-                                                                {copiedText ===
-                                                                otaGetCommand(
-                                                                    build,
-                                                                ) ? (
-                                                                    <Check className="size-4 text-emerald-600" />
-                                                                ) : (
-                                                                    <Copy className="size-4" />
-                                                                )}
-                                                            </Button>
-                                                            <Button
-                                                                size="icon"
-                                                                variant="ghost"
-                                                                asChild
-                                                                aria-label={`Unduh ${build.version}`}
-                                                            >
-                                                                <a
-                                                                    href={
-                                                                        build.fileUrl
-                                                                    }
-                                                                    target="_blank"
-                                                                    rel="noreferrer"
-                                                                >
-                                                                    <Download className="size-4" />
-                                                                </a>
-                                                            </Button>
-                                                            <Button
-                                                                size="icon"
-                                                                variant="ghost"
-                                                                aria-label={`Hapus ${build.version}`}
-                                                                onClick={() =>
-                                                                    setDeleteTarget(
-                                                                        build,
-                                                                    )
-                                                                }
-                                                            >
-                                                                <Trash2 className="size-4 text-destructive" />
-                                                            </Button>
-                                                        </div>
-                                                    </TableCell>
-                                                </TableRow>
-                                            ))}
-                                        </TableBody>
-                                    </Table>
-                                )}
+                                <BuildSection
+                                    builds={model.builds.filter(
+                                        (b) => b.kind !== 'rescue',
+                                    )}
+                                    rescue={false}
+                                    emptyText="Belum ada build riset untuk model ini."
+                                    onActivate={activate}
+                                    onDelete={setDeleteTarget}
+                                    onKnownGood={toggleKnownGood}
+                                    copy={copy}
+                                    copiedText={copiedText}
+                                />
+
+                                {/* Ruang rescue: image jaring pengaman. Tidak
+                                    pernah aktif, hanya dipasang sengaja. */}
+                                <div className="flex flex-col gap-3 rounded-lg border border-red-500/30 bg-red-500/5 p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <LifeBuoy className="size-4 text-red-600" />
+                                            <h3 className="text-sm font-semibold">
+                                                Ruang rescue
+                                            </h3>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() =>
+                                                openUpload(model, 'rescue')
+                                            }
+                                        >
+                                            <Plus className="mr-1 size-3.5" />
+                                            Build rescue
+                                        </Button>
+                                    </div>
+                                    <BuildSection
+                                        builds={model.builds.filter(
+                                            (b) => b.kind === 'rescue',
+                                        )}
+                                        rescue
+                                        emptyText="Belum ada build rescue untuk model ini."
+                                        onActivate={activate}
+                                        onDelete={setDeleteTarget}
+                                        onKnownGood={toggleKnownGood}
+                                        copy={copy}
+                                        copiedText={copiedText}
+                                    />
+                                </div>
                             </CardContent>
                         </Card>
                     ))}
@@ -412,16 +529,30 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                 <DialogContent className="sm:max-w-md">
                     <form onSubmit={submitUpload} className="grid gap-4 py-2">
                         <DialogHeader>
-                            <DialogTitle>Upload Firmware Riset</DialogTitle>
+                            <DialogTitle>
+                                {uploadKind === 'rescue'
+                                    ? 'Upload Firmware Rescue'
+                                    : 'Upload Firmware Riset'}
+                            </DialogTitle>
                             <DialogDescription>
-                                {uploadTarget?.name} · aktif{' '}
-                                {activeBuild?.version || '—'}
+                                {uploadTarget?.name}
+                                {uploadKind === 'riset' &&
+                                    ` · aktif ${activeBuild?.version || '—'}`}
                             </DialogDescription>
                         </DialogHeader>
 
                         {/* Ringkasan build riset yang sedang aktif, sejajar
                             dengan kotak "Current file" di dialog Models. */}
-                        <div className="rounded-lg border p-3 text-sm">
+                        {uploadKind === 'rescue' && (
+                            <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-800 dark:text-red-200">
+                                Build rescue adalah jaring pengaman. Uji dulu di
+                                unit meja, lalu tandai known-good. Versi yang
+                                sudah ada tidak bisa ditimpa.
+                            </div>
+                        )}
+                        <div
+                            className={`rounded-lg border p-3 text-sm ${uploadKind === 'rescue' ? 'hidden' : ''}`}
+                        >
                             <div className="flex items-center justify-between gap-3">
                                 <span className="text-muted-foreground">
                                     File aktif
@@ -539,7 +670,12 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
             {/* ─── Konfirmasi hapus build ────────────────────────────── */}
             <AlertDialog
                 open={!!deleteTarget}
-                onOpenChange={(open) => !open && setDeleteTarget(null)}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setDeleteTarget(null);
+                        setDeleteConfirm('');
+                    }
+                }}
             >
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -551,10 +687,35 @@ export default function ResearchFirmwareIndex({ models }: PageProps) {
                             dipin ke build ini akan kembali mengikuti build
                             riset yang aktif.
                         </AlertDialogDescription>
+                        {deleteTarget?.kind === 'rescue' && (
+                            <div className="grid gap-2 pt-2">
+                                <Label htmlFor="delete-confirm">
+                                    Ini build rescue. Ketik{' '}
+                                    <span className="font-mono">
+                                        {deleteTarget.version}
+                                    </span>{' '}
+                                    untuk menghapus.
+                                </Label>
+                                <Input
+                                    id="delete-confirm"
+                                    value={deleteConfirm}
+                                    onChange={(e) =>
+                                        setDeleteConfirm(e.target.value)
+                                    }
+                                    className="font-mono"
+                                />
+                            </div>
+                        )}
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                         <AlertDialogCancel>Batal</AlertDialogCancel>
-                        <AlertDialogAction onClick={confirmDelete}>
+                        <AlertDialogAction
+                            onClick={confirmDelete}
+                            disabled={
+                                deleteTarget?.kind === 'rescue' &&
+                                deleteConfirm.trim() !== deleteTarget.version
+                            }
+                        >
                             Hapus
                         </AlertDialogAction>
                     </AlertDialogFooter>

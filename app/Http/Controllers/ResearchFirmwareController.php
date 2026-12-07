@@ -54,6 +54,9 @@ class ResearchFirmwareController extends Controller
                 'builds'            => $model->researchFirmwares->map(fn (ResearchFirmware $build) => [
                     'id'           => $build->id,
                     'version'      => $build->version,
+                    'kind'         => $build->kind,
+                    'sha256'       => $build->sha256,
+                    'knownGood'    => $build->known_good,
                     'fileName'     => $build->file_name,
                     'fileSize'     => $build->file_size,
                     'fileUrl'      => asset($build->file_path),
@@ -75,6 +78,7 @@ class ResearchFirmwareController extends Controller
             'device_model_id' => 'required|integer|exists:device_models,id',
             // Versi OTA lengkap seperti yang device terima, mis. "BL-1100-v9.0.1".
             'version'         => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9][A-Za-z0-9._-]*$/'],
+            'kind'            => 'nullable|in:riset,rescue',
             'notes'           => 'nullable|string|max:2000',
             'firmware_file'   => 'required|file|max:51200',
         ], [
@@ -84,6 +88,7 @@ class ResearchFirmwareController extends Controller
         $model   = DeviceModel::findOrFail($validated['device_model_id']);
         $version = $validated['version'];
         $file    = $request->file('firmware_file');
+        $kind    = $validated['kind'] ?? ResearchFirmware::KIND_RISET;
 
         if (strtolower($file->getClientOriginalExtension()) !== 'bin') {
             return back()->withInput()->withErrors([
@@ -126,13 +131,21 @@ class ResearchFirmwareController extends Controller
         // Dihitung sebelum file baru dibuat: build pertama untuk sebuah model
         // langsung aktif, supaya logger yang dipindah ke kanal riset punya
         // sesuatu untuk diunduh tanpa langkah tambahan.
-        $isFirstBuild = !ResearchFirmware::where('device_model_id', $model->id)->exists();
+        // Rescue tidak pernah aktif: ia hanya dipasang dengan sengaja.
+        $isFirstBuild = $kind === ResearchFirmware::KIND_RISET
+            && !ResearchFirmware::where('device_model_id', $model->id)
+                ->where('kind', ResearchFirmware::KIND_RISET)->exists();
 
         $file->move($directory, $fileName);
+
+        // Protokol OTA hanya mengecek Content-Length; hash ini bukti isi file.
+        $sha256 = hash_file('sha256', $targetPath);
 
         ResearchFirmware::create([
             'device_model_id' => $model->id,
             'version'         => $version,
+            'kind'            => $kind,
+            'sha256'          => $sha256,
             'file_name'       => $fileName,
             'file_path'       => self::FIRMWARE_DIR . '/' . $fileName,
             'file_size'       => filesize($targetPath) ?: null,
@@ -142,13 +155,17 @@ class ResearchFirmwareController extends Controller
         ]);
 
         return redirect()->route('production.research-firmware.index')
-            ->with('success', "Build riset {$version} diunggah.");
+            ->with('success', ($kind === ResearchFirmware::KIND_RESCUE ? 'Build rescue ' : 'Build riset ') . "{$version} diunggah.");
     }
 
     /** Jadikan satu build sebagai build riset aktif untuk modelnya. */
     public function activate(int $id): RedirectResponse
     {
         $build = ResearchFirmware::findOrFail($id);
+
+        if ($build->isRescue()) {
+            return back()->with('error', 'Build rescue tidak bisa dijadikan aktif; pasang lewat perintah OTA secara sengaja.');
+        }
 
         DB::transaction(function () use ($build) {
             ResearchFirmware::where('device_model_id', $build->device_model_id)
@@ -159,9 +176,25 @@ class ResearchFirmwareController extends Controller
         return back()->with('success', "Build riset {$build->version} dijadikan aktif.");
     }
 
-    public function destroy(int $id): RedirectResponse
+    /** Tandai/lepas tanda "known-good" setelah tim R&D menguji build di unit meja. */
+    public function toggleKnownGood(int $id): RedirectResponse
     {
         $build = ResearchFirmware::findOrFail($id);
+        $build->update(['known_good' => !$build->known_good]);
+
+        return back()->with('success', $build->known_good
+            ? "Build {$build->version} ditandai known-good."
+            : "Tanda known-good build {$build->version} dilepas.");
+    }
+
+    public function destroy(Request $request, int $id): RedirectResponse
+    {
+        $build = ResearchFirmware::findOrFail($id);
+
+        // Rescue adalah jaring pengaman: hapus hanya jika versinya diketik ulang.
+        if ($build->isRescue() && trim((string) $request->input('confirm')) !== $build->version) {
+            return back()->with('error', "Ketik versi {$build->version} persis untuk menghapus build rescue.");
+        }
 
         $path = public_path($build->file_path);
         if (is_file($path)) {

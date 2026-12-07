@@ -41,6 +41,6 @@ class DeviceModel extends Model
     /** Build riset yang ditawarkan ke logger berkanal riset yang tidak dipin ke build tertentu. */
     public function activeResearchFirmware(): HasOne
     {
-        return $this->hasOne(ResearchFirmware::class)->where('is_active', true);
+        return $this->hasOne(ResearchFirmware::class)->where('is_active', true)->where('kind', 'riset');
     }
 }
