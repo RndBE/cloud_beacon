@@ -43,8 +43,9 @@ class MqttService
      * @param  string  $idLogger  The logger's device identifier (IdAlat)
      * @return array|null Parsed INFO data or null if timeout/error
      */
-    public function requestInfo(string $idLogger): ?array
+    public function requestInfo(string $idLogger, ?int $timeout = null): ?array
     {
+        $timeout ??= $this->timeout;
         $pubTopic = "pub_{$idLogger}";
         $subTopic = "sub_{$idLogger}";
         $clientId = $this->clientPrefix.uniqid();
@@ -97,9 +98,9 @@ class MqttService
             Log::info('[MQTT] ✅ Published successfully');
 
             // Wait for response (loop with timeout)
-            Log::info("[MQTT] ⏳ Waiting for response (max {$this->timeout}s)...");
+            Log::info("[MQTT] ⏳ Waiting for response (max {$timeout}s)...");
             $startTime = microtime(true);
-            while ($response === null && (microtime(true) - $startTime) < $this->timeout) {
+            while ($response === null && (microtime(true) - $startTime) < $timeout) {
                 $mqtt->loopOnce(microtime(true) - $startTime, true);
                 usleep(100_000); // 100ms
             }

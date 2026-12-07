@@ -341,6 +341,9 @@ class OtaController extends Controller
                 return;
             }
 
+            // Versi sebelum install: pembanding untuk mendeteksi rescue.
+            $versionBefore = $logger->firmware_version;
+
             $emit('installing', ['message' => 'Mengirim perintah install...']);
 
             $mqtt   = new MqttService();
@@ -355,24 +358,39 @@ class OtaController extends Controller
                 Cache::forget($this->readyKey($idLogger));
 
                 if (!empty($result['online'])) {
-                    // STATUS=1 confirmed: device is back online running the new firmware. The
-                    // running version becomes the staged one we just installed (fallback: DB latest).
-                    // `ver` datang dari browser, jadi hanya dipercaya kalau cocok
-                    // dengan target yang memang terdaftar untuk kanal logger ini;
-                    // kalau tidak, pakai versi target itu sendiri. Label ini
-                    // ditimpa lagi oleh INFO sync berikutnya, tapi sampai saat itu
-                    // ia yang tampil di UI.
-                    $target    = $logger->otaTarget();
-                    $installed = ($stagedVer && $target && $stagedVer === $target['version'])
-                        ? $stagedVer
-                        : ($target['version'] ?? ($logger->deviceModel?->firmware_version ?: $logger->firmware_version));
+                    // STATUS=1 hanya berarti "logger menyala lagi", BUKAN "firmware baru
+                    // jalan": kalau install terganggu dan bootloader memulihkan firmware
+                    // lama (rescue), logger tetap mengirim STATUS=1. Jadi tanyakan INFO
+                    // dan bandingkan versi yang benar-benar berjalan dengan targetnya.
+                    $target   = $logger->otaTarget();
+                    $targetV  = $target['version'] ?? ($stagedVer ?: $logger->deviceModel?->firmware_version);
+                    $running  = $this->readRunningVersion($idLogger, $emit);
+
                     $logger->forceFill([
-                        'firmware_version'   => $installed,
-                        'status'             => 'online',
-                        'last_seen_at'       => now(),
-                        'last_connected_at'  => now(),
-                    ])->save();
-                    $emit('online', ['message' => 'Perangkat kembali online dengan firmware baru', 'version' => $installed]);
+                        'status'            => 'online',
+                        'last_seen_at'      => now(),
+                        'last_connected_at' => now(),
+                    ] + ($running ? ['firmware_version' => $running] : []))->save();
+
+                    if ($running === null) {
+                        $verdict = 'unverified';
+                        $message = 'Perangkat online, tetapi versi firmware belum bisa dibaca (INFO tidak menjawab). Cek ulang nanti.';
+                        $emit('online', ['message' => $message, 'verified' => false]);
+                    } elseif (!$targetV || self::sameVersion($running, $targetV)) {
+                        $verdict = 'verified';
+                        $message = "Terverifikasi: firmware {$running} berjalan";
+                        $emit('online', ['message' => 'Perangkat kembali online dengan firmware baru', 'version' => $running, 'verified' => true]);
+                    } elseif ($versionBefore && self::sameVersion($running, $versionBefore)) {
+                        $verdict = 'rolled_back';
+                        $message = "Logger kembali ke firmware lama {$running}, bukan {$targetV}. Kemungkinan install terganggu dan rescue aktif.";
+                        $emit('failed', ['message' => $message, 'verified' => false, 'running' => $running]);
+                    } else {
+                        $verdict = 'mismatch';
+                        $message = "Firmware yang berjalan {$running}, bukan target {$targetV}.";
+                        $emit('failed', ['message' => $message, 'verified' => false, 'running' => $running]);
+                    }
+                    $result['message'] = $message;
+                    $result['success'] = in_array($verdict, ['verified', 'unverified'], true);
                 } else {
                     // Triggered but not yet confirmed online (still rebooting / soft timeout).
                     $emit('rebooting', ['message' => $result['message'] ?? 'Perangkat sedang reboot...']);
@@ -397,5 +415,38 @@ class OtaController extends Controller
             'Connection'        => 'keep-alive',
             'X-Accel-Buffering' => 'no', // disable nginx proxy buffering
         ]);
+    }
+
+    /**
+     * Baca versi firmware yang benar-benar berjalan lewat INFO. Logger baru
+     * saja reboot sehingga jawaban pertama bisa terlambat; coba beberapa kali
+     * dengan batas waktu pendek.
+     */
+    private function readRunningVersion(string $idLogger, callable $emit): ?string
+    {
+        $mqtt = new MqttService();
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            $emit('installing', ['message' => "Memverifikasi versi firmware (percobaan {$attempt}/3)..."]);
+            $info = $mqtt->requestInfo($idLogger, 10);
+            if (is_array($info)) {
+                $version = MqttService::parseInfoResponse($info)['firmware_version'] ?? null;
+                if (is_string($version) && trim($version) !== '') {
+                    return trim($version);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Bandingkan dua versi tanpa peduli strip/huruf besar: INFO melaporkan
+     * "BL110-v2.0.0" sedangkan target OTA berbentuk "BL-110-v2.0.0".
+     */
+    private static function sameVersion(string $a, string $b): bool
+    {
+        $norm = fn (string $v) => strtolower(preg_replace('/[\s_-]+/', '', $v));
+
+        return $norm($a) === $norm($b);
     }
 }
