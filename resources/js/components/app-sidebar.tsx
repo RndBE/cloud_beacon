@@ -143,6 +143,14 @@ export function AppSidebar() {
             icon: Layers,
             permission: 'production.mode-profiles',
         },
+        {
+            // Permission ini tidak di-sync ke role mana pun, jadi hanya
+            // superadmin (yang melewati pengecekan permission) yang melihatnya.
+            title: 'Firmware Riset',
+            href: '/production/research-firmware',
+            icon: FlaskConical,
+            permission: 'production.firmware-research',
+        },
     ]);
 
     const operationsNavItems = visibleItems([

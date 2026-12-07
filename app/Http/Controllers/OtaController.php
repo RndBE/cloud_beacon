@@ -71,6 +71,27 @@ class OtaController extends Controller
     }
 
     /**
+     * Apakah `ver`/`file` yang diminta browser memang firmware yang boleh dipasang
+     * ke logger ini menurut kanalnya.
+     *
+     * Sebelumnya stream() memakai `ver` dan `file` dari request apa adanya, tanpa
+     * dicocokkan ke DB sama sekali — artinya siapa pun yang bisa membuka satu
+     * logger bisa menyusun URL sendiri dan menyuruh alat mengunduh file .bin lain
+     * di folder firmware, termasuk build riset. Dengan adanya kanal riset, celah
+     * itu harus ditutup: target satu-satunya datang dari Logger::otaTarget().
+     */
+    private function isAllowedTarget(Logger $logger, string $ver, string $file): bool
+    {
+        $target = $logger->otaTarget();
+        if (!$target) {
+            return false;
+        }
+
+        return hash_equals((string) $target['version'], $ver)
+            && hash_equals((string) $target['file'], $file);
+    }
+
+    /**
      * Compare the logger's running firmware against the latest registered for its model.
      */
     public function check(Request $request): JsonResponse
@@ -83,18 +104,18 @@ class OtaController extends Controller
             return response()->json(['success' => false, 'message' => 'Logger not found'], 404);
         }
 
-        $model    = $logger->deviceModel;
-        $current  = $logger->firmware_version;       // running firmware (from INFO sync)
-        $dbLatest = $model?->firmware_version;        // latest firmware registered in the DB
+        $model   = $logger->deviceModel;
+        $current = $logger->firmware_version;       // running firmware (from INFO sync)
 
-        // Firmware file (for the download flow). "ver" is the filename without ".bin"
-        // (matches the device's expected {"ver":"BL-1100-v2.0.3","file":"BL-1100-v2.0.3.bin"}).
-        $fileName = null;
-        $ver = null;
-        if ($model && $model->firmware_version && $model->firmware_file_path) {
-            $fileName = $model->firmware_file_name ?: basename($model->firmware_file_path);
-            $ver = pathinfo($fileName, PATHINFO_FILENAME);
-        }
+        // Target firmware menurut KANAL logger ini: rilis production, atau build
+        // riset (yang dipin ke unit ini, atau build riset aktif untuk modelnya).
+        // Logger::otaTarget() adalah satu-satunya penentu, jadi check, download
+        // dan install tidak mungkin menunjuk versi yang berbeda.
+        $target    = $logger->otaTarget();
+        $isResearch = $logger->onResearchFirmware();
+        $fileName  = $target['file'] ?? null;
+        $ver       = $target['version'] ?? null;
+        $dbLatest  = $isResearch ? $ver : $model?->firmware_version;
 
         // Ask the device whether a firmware image is staged & ready (only worth it when online).
         $check       = $logger->status === 'online' ? (new MqttService())->sendOtaCheck($idLogger) : null;
@@ -107,7 +128,13 @@ class OtaController extends Controller
             $state = $this->versionsDiffer($current, $stagedVer) ? 'install' : 'uptodate';
         } elseif ($checkStatus === 'EMPTY') {
             // Nothing staged. Offer an update when the DB has a newer firmware than what runs.
-            $state = $this->isUpdateAvailable($current, $dbLatest) ? 'update' : 'uptodate';
+            // Di kanal riset perbandingan "lebih baru" tidak berlaku: build riset
+            // bisa bernomor lebih rendah dari rilis production yang sedang jalan,
+            // dan kembali ke production dari build riset juga berarti turun versi.
+            // Yang relevan adalah "berbeda dari yang jalan", bukan "lebih tinggi".
+            $state = ($isResearch ? $this->versionsDiffer($current, $dbLatest) : $this->isUpdateAvailable($current, $dbLatest))
+                ? 'update'
+                : 'uptodate';
         } elseif ($checkStatus === 'BUSY') {
             $state = 'busy';
         } else {
@@ -116,7 +143,7 @@ class OtaController extends Controller
             if (is_array($ready)) {
                 $state = 'install';
                 $stagedVer = $stagedVer ?: ($ready['ver'] ?? null);
-            } elseif ($this->isUpdateAvailable($current, $dbLatest)) {
+            } elseif ($isResearch ? $this->versionsDiffer($current, $dbLatest) : $this->isUpdateAvailable($current, $dbLatest)) {
                 $state = 'update';
             } else {
                 $state = 'uptodate';
@@ -138,8 +165,13 @@ class OtaController extends Controller
             'model'           => $model?->name,
             'ver'             => $ver,
             'file'            => $fileName,
-            'fileSize'        => $model?->firmware_file_size,
-            'uploadedAt'      => $model?->firmware_uploaded_at?->toISOString(),
+            'fileSize'        => $isResearch ? null : $model?->firmware_file_size,
+            'uploadedAt'      => $isResearch ? null : $model?->firmware_uploaded_at?->toISOString(),
+            // Kanal firmware unit ini, supaya UI bisa menandai unit yang sedang
+            // memakai build riset alih-alih diam-diam terlihat seperti production.
+            'channel'         => $target['channel'] ?? $logger->firmware_channel,
+            'channelSource'   => $target['source'] ?? null,
+            'researchNotes'   => $target['notes'] ?? null,
             // Backward-compatible flags.
             'updateAvailable' => $state === 'update',
             'downloaded'      => $state === 'install',
@@ -181,6 +213,11 @@ class OtaController extends Controller
             $logger = $this->resolveLogger($idLogger);
             if (!$logger) {
                 $emit('failed', ['message' => 'Logger not found']);
+                return;
+            }
+
+            if (!$this->isAllowedTarget($logger, $ver, $file)) {
+                $emit('failed', ['message' => 'Firmware ini bukan target yang terdaftar untuk logger tersebut.']);
                 return;
             }
 
@@ -320,7 +357,15 @@ class OtaController extends Controller
                 if (!empty($result['online'])) {
                     // STATUS=1 confirmed: device is back online running the new firmware. The
                     // running version becomes the staged one we just installed (fallback: DB latest).
-                    $installed = $stagedVer ?: ($logger->deviceModel?->firmware_version ?: $logger->firmware_version);
+                    // `ver` datang dari browser, jadi hanya dipercaya kalau cocok
+                    // dengan target yang memang terdaftar untuk kanal logger ini;
+                    // kalau tidak, pakai versi target itu sendiri. Label ini
+                    // ditimpa lagi oleh INFO sync berikutnya, tapi sampai saat itu
+                    // ia yang tampil di UI.
+                    $target    = $logger->otaTarget();
+                    $installed = ($stagedVer && $target && $stagedVer === $target['version'])
+                        ? $stagedVer
+                        : ($target['version'] ?? ($logger->deviceModel?->firmware_version ?: $logger->firmware_version));
                     $logger->forceFill([
                         'firmware_version'   => $installed,
                         'status'             => 'online',

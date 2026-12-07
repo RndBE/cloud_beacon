@@ -19,6 +19,19 @@ class Logger extends Model
     public const ACCESS_MANAGE = 'manage';
 
     /**
+     * Kanal firmware sebuah logger: rilis production, atau build riset R&D.
+     * Default production, jadi semua unit lama tidak berubah perilakunya.
+     */
+    public const FIRMWARE_CHANNEL_PRODUCTION = 'production';
+
+    public const FIRMWARE_CHANNEL_RESEARCH = 'research';
+
+    public const FIRMWARE_CHANNELS = [
+        self::FIRMWARE_CHANNEL_PRODUCTION,
+        self::FIRMWARE_CHANNEL_RESEARCH,
+    ];
+
+    /**
      * Sensor types that are built-in to the logger hardware (not external).
      * These are read from MQTT INFO and stored on the loggers table directly.
      */
@@ -35,6 +48,8 @@ class Logger extends Model
         'status',
         'connection_type',
         'firmware_version',
+        'firmware_channel',
+        'research_firmware_id',
         'last_seen_at',
         'ip_address',
         'mac_address',
@@ -275,6 +290,66 @@ class Logger extends Model
     public function deviceModel(): BelongsTo
     {
         return $this->belongsTo(DeviceModel::class, 'model', 'name');
+    }
+
+    /** Build riset yang unit ini dipin ke sana; NULL = ikut build riset yang aktif. */
+    public function researchFirmware(): BelongsTo
+    {
+        return $this->belongsTo(ResearchFirmware::class, 'research_firmware_id');
+    }
+
+    public function onResearchFirmware(): bool
+    {
+        return $this->firmware_channel === self::FIRMWARE_CHANNEL_RESEARCH;
+    }
+
+    /**
+     * Firmware yang boleh ditawarkan ke unit ini lewat OTA, menurut kanalnya.
+     *
+     * Mengembalikan ['version' => .., 'file' => .., 'channel' => .., 'source' => ..]
+     * atau null kalau tidak ada firmware terdaftar. `file` adalah plain filename
+     * yang device harapkan (`ver + ".bin"`), karena device menyusun URL-nya sendiri
+     * dari `http://be-stesy.cloud/firmware/models/{file}` — lihat protokol §3.26.
+     *
+     * Ini SATU-SATUNYA tempat yang menentukan versi target, supaya halaman
+     * firmware, endpoint check, download dan install tidak bisa berbeda pendapat.
+     */
+    public function otaTarget(): ?array
+    {
+        if ($this->onResearchFirmware()) {
+            $build = $this->researchFirmware
+                ?: $this->deviceModel?->researchFirmwares()->where('is_active', true)->first();
+
+            if (!$build) {
+                return null;
+            }
+
+            return [
+                'version' => $build->version,
+                'file'    => $build->otaFileName(),
+                'channel' => self::FIRMWARE_CHANNEL_RESEARCH,
+                'source'  => $this->research_firmware_id ? 'pinned' : 'active',
+                'notes'   => $build->notes,
+            ];
+        }
+
+        $model = $this->deviceModel;
+        if (!$model || !$model->firmware_version || !$model->firmware_file_path) {
+            return null;
+        }
+
+        $fileName = $model->firmware_file_name ?: basename($model->firmware_file_path);
+
+        return [
+            // Production menyimpan label versi dan nama file secara terpisah, dan
+            // device membandingkan `ver` dengan nama file tanpa ".bin" — jadi yang
+            // dikirim adalah basename file, bukan kolom firmware_version.
+            'version' => pathinfo($fileName, PATHINFO_FILENAME),
+            'file'    => $fileName,
+            'channel' => self::FIRMWARE_CHANNEL_PRODUCTION,
+            'source'  => 'model',
+            'notes'   => null,
+        ];
     }
 
     public function sensors(): HasMany

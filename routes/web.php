@@ -19,6 +19,7 @@ use App\Http\Controllers\OtaController;
 use App\Http\Controllers\ProductionController;
 use App\Http\Controllers\ProductionModuleController;
 use App\Http\Controllers\ProjectController;
+use App\Http\Controllers\ResearchFirmwareController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\SecurityCableController;
 use App\Http\Controllers\SecurityCardController;
@@ -234,6 +235,25 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('production/models/{id}', [DeviceModelController::class, 'destroy'])
         ->middleware('permission:production.delete')
         ->name('production.models.destroy');
+
+    // Firmware riset — halaman terpisah dari katalog model, dijaga permission
+    // `production.firmware-research` yang tidak diberikan ke role mana pun,
+    // sehingga hanya superadmin (yang melewati pengecekan permission) yang masuk.
+    Route::get('production/research-firmware', [ResearchFirmwareController::class, 'index'])
+        ->middleware('permission:production.firmware-research')
+        ->name('production.research-firmware.index');
+    Route::post('production/research-firmware', [ResearchFirmwareController::class, 'store'])
+        ->middleware('permission:production.firmware-research')
+        ->name('production.research-firmware.store');
+    Route::post('production/research-firmware/{id}/activate', [ResearchFirmwareController::class, 'activate'])
+        ->middleware('permission:production.firmware-research')
+        ->name('production.research-firmware.activate');
+    Route::delete('production/research-firmware/{id}', [ResearchFirmwareController::class, 'destroy'])
+        ->middleware('permission:production.firmware-research')
+        ->name('production.research-firmware.destroy');
+    Route::post('production/research-firmware/loggers/{logger}/channel', [ResearchFirmwareController::class, 'updateLoggerChannel'])
+        ->middleware('permission:production.firmware-research')
+        ->name('production.research-firmware.logger-channel');
 
     // Mode profile catalogue — the sensor/slave templates the Mode Profile Wizard writes to loggers.
     Route::get('production/mode-profiles', [ModeProfileAdminController::class, 'index'])

@@ -16,6 +16,7 @@ import {
     Droplets,
     Eye,
     EyeOff,
+    FlaskConical,
     FolderKanban,
     Key,
     Link2,
@@ -4761,6 +4762,12 @@ type FirmwareCheck = {
     ver?: string;
     file?: string;
     fileSize?: number | null;
+    // Kanal firmware unit ini. 'research' berarti target OTA-nya build riset
+    // R&D, bukan rilis production — ditandai di kartu firmware supaya unit yang
+    // sedang menjalankan firmware uji tidak terlihat sama dengan unit biasa.
+    channel?: 'production' | 'research' | null;
+    channelSource?: 'pinned' | 'active' | 'model' | null;
+    researchNotes?: string | null;
 };
 
 type FirmwarePhase =
@@ -5181,11 +5188,28 @@ function FirmwareCard({
         targetVersion,
     } = ota;
 
+    const isResearch = info?.channel === 'research';
+
+    const researchBadge = isResearch ? (
+        <Badge
+            variant="outline"
+            className="gap-1 border-amber-500/50 text-amber-600"
+            title={
+                info?.researchNotes ||
+                'Unit ini mengambil OTA dari build riset, bukan rilis production.'
+            }
+        >
+            <FlaskConical className="size-3" />
+            Riset
+        </Badge>
+    ) : null;
+
     const statusPanel = (
         <div className="flex items-center justify-between rounded-lg border p-3">
             <div>
-                <p className="text-sm font-medium">
+                <p className="flex items-center gap-2 text-sm font-medium">
                     {t('loggerDetail.current_firmware')}
+                    {researchBadge}
                 </p>
                 <p className="font-mono text-xs text-muted-foreground">
                     {currentVersion || 'â€”'}
@@ -5261,8 +5285,9 @@ function FirmwareCard({
                     <CardContent>
                         <div className="flex items-center justify-between rounded-lg border p-3">
                             <div>
-                                <p className="text-sm font-medium">
+                                <p className="flex items-center gap-2 text-sm font-medium">
                                     {t('loggerDetail.current_firmware')}
+                                    {researchBadge}
                                 </p>
                                 <p className="font-mono text-xs text-muted-foreground">
                                     {currentVersion || '—'}
@@ -8305,8 +8330,8 @@ export default function LoggerShow({
             analogMode: s.analogMode,
             modbusSlaveId: s.modbusSlaveId,
             port: s.port,
-        timezone: liveLogger.timezone,
-        timezoneOffset: liveLogger.timezoneOffset,
+            timezone: liveLogger.timezone,
+            timezoneOffset: liveLogger.timezoneOffset,
             channel: s.channel,
         })),
     };

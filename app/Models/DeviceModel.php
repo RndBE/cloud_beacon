@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class DeviceModel extends Model
 {
@@ -29,5 +30,17 @@ class DeviceModel extends Model
     public function firmwareLogs(): HasMany
     {
         return $this->hasMany(DeviceModelFirmwareLog::class);
+    }
+
+    /** Build firmware riset untuk model ini (production tetap di kolom firmware_* di atas). */
+    public function researchFirmwares(): HasMany
+    {
+        return $this->hasMany(ResearchFirmware::class);
+    }
+
+    /** Build riset yang ditawarkan ke logger berkanal riset yang tidak dipin ke build tertentu. */
+    public function activeResearchFirmware(): HasOne
+    {
+        return $this->hasOne(ResearchFirmware::class)->where('is_active', true);
     }
 }
