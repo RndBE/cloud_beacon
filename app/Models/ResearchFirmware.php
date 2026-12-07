@@ -17,6 +17,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  */
 class ResearchFirmware extends Model
 {
+    // Laravel menganggap "firmware" uncountable, jadi tanpa baris ini Eloquent
+    // mencari tabel `research_firmware` (tunggal) sementara migrasinya membuat
+    // `research_firmwares`. Sama persis dengan ModuleFirmware.
+    protected $table = 'research_firmwares';
+
     protected $fillable = [
         'device_model_id',
         'version',
