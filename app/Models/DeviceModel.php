@@ -12,6 +12,7 @@ class DeviceModel extends Model
         'name',
         'description',
         'channel_count',
+        'supports_rescue',
         'image',
         'firmware_version',
         'firmware_file_path',
@@ -24,6 +25,7 @@ class DeviceModel extends Model
     {
         return [
             'firmware_uploaded_at' => 'datetime',
+            'supports_rescue' => 'boolean',
         ];
     }
 

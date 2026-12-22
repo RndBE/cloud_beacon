@@ -4,9 +4,12 @@ import {
     Code2,
     Download,
     Edit2,
+    FlaskConical,
     History,
     ImagePlus,
     Layers,
+    LifeBuoy,
+    List,
     Loader2,
     Package,
     Plus,
@@ -42,7 +45,15 @@ import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import type { BreadcrumbItem } from '@/types';
 import { ModuleModelsSection } from './module-models';
+import type { ModuleProfile } from './module-models';
 import type { ModuleFirmware } from './production-modules';
+import { ResearchFirmwareDialogs } from './research-firmware-dialogs';
+import type {
+    ModelResearch,
+    ResearchKind,
+    ResearchModel,
+    ResearchTarget,
+} from './research-firmware-dialogs';
 
 interface DeviceModelItem {
     id: number;
@@ -56,6 +67,8 @@ interface DeviceModelItem {
     firmwareFileSize: number | null;
     firmwareUploadedAt: string | null;
     firmwareLogs: DeviceModelFirmwareLogItem[];
+    /** Firmware Riset & Rescue; null kecuali untuk superadmin. */
+    research: ModelResearch | null;
     createdAt: string | null;
 }
 
@@ -75,6 +88,7 @@ interface ModelsPageProps {
     models: DeviceModelItem[];
     // Module models' OTA firmware, keyed by model name.
     moduleFirmwares: Record<string, ModuleFirmware>;
+    moduleProfiles?: Record<string, ModuleProfile>;
 }
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -91,18 +105,84 @@ function formatBytes(bytes: number | null) {
     return `${(kb / 1024).toFixed(1)} MB`;
 }
 
+/**
+ * Satu baris di kartu model untuk Firmware Riset atau Firmware Rescue: tombol
+ * unggah di kiri (sejajar dengan "Firmware Rilis") dan tombol daftar build di
+ * kanan. Hanya dirender untuk superadmin.
+ */
+function ResearchRow({
+    modelName,
+    kind,
+    research,
+    onUpload,
+    onList,
+}: {
+    modelName: string;
+    kind: ResearchKind;
+    research: ModelResearch;
+    onUpload: () => void;
+    onList: () => void;
+}) {
+    const rescue = kind === 'rescue';
+    const label = rescue ? 'Firmware Rescue' : 'Firmware Riset';
+    const builds = research.builds.filter((b) => b.kind === kind);
+    const active = rescue ? null : builds.find((b) => b.isActive);
+    const status =
+        active?.version ?? (builds.length ? `${builds.length} build` : '—');
+    const Icon = rescue ? LifeBuoy : FlaskConical;
+
+    return (
+        <div className="mt-2 flex gap-2">
+            <Button
+                variant="outline"
+                size="sm"
+                className="min-w-0 flex-1 gap-1.5"
+                onClick={onUpload}
+            >
+                <Icon
+                    className={`size-3.5 shrink-0 ${rescue ? 'text-red-500' : 'text-amber-500'}`}
+                />
+                <span className="shrink-0">{label}</span>
+                <span className="ml-auto truncate font-mono text-[11px] font-normal text-muted-foreground">
+                    {status}
+                </span>
+            </Button>
+            <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={onList}
+                aria-label={`Daftar ${label} ${modelName}`}
+                title={`Daftar ${label}`}
+            >
+                <List className="size-3.5" />
+            </Button>
+        </div>
+    );
+}
+
 export default function ModelsIndex({
     models,
     moduleFirmwares,
+    moduleProfiles = {},
 }: ModelsPageProps) {
     const { t } = useTranslation();
-    const { flash } = usePage<{ flash: { success?: string; error?: string } }>().props;
+    const { flash } = usePage<{ flash: { success?: string; error?: string } }>()
+        .props;
     const [search, setSearch] = useState('');
     const [addOpen, setAddOpen] = useState(false);
     const [editTarget, setEditTarget] = useState<DeviceModelItem | null>(null);
-    const [firmwareTarget, setFirmwareTarget] = useState<DeviceModelItem | null>(null);
+    const [firmwareTarget, setFirmwareTarget] =
+        useState<DeviceModelItem | null>(null);
     const [logTarget, setLogTarget] = useState<DeviceModelItem | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<DeviceModelItem | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<DeviceModelItem | null>(
+        null,
+    );
+    const [researchUpload, setResearchUpload] = useState<ResearchTarget | null>(
+        null,
+    );
+    const [researchList, setResearchList] = useState<ResearchTarget | null>(
+        null,
+    );
     const flashMsg = flash?.success
         ? { type: 'success' as const, text: flash.success }
         : flash?.error
@@ -116,14 +196,24 @@ export default function ModelsIndex({
     const editFileRef = useRef<HTMLInputElement>(null);
     const firmwareFileRef = useRef<HTMLInputElement>(null);
 
-    const createForm = useForm<{ name: string; description: string; channel_count: number; image: File | null }>({
+    const createForm = useForm<{
+        name: string;
+        description: string;
+        channel_count: number;
+        image: File | null;
+    }>({
         name: '',
         description: '',
         channel_count: 0,
         image: null,
     });
 
-    const editForm = useForm<{ name: string; description: string; channel_count: number; image: File | null }>({
+    const editForm = useForm<{
+        name: string;
+        description: string;
+        channel_count: number;
+        image: File | null;
+    }>({
         name: '',
         description: '',
         channel_count: 0,
@@ -137,6 +227,19 @@ export default function ModelsIndex({
         firmware_version: '',
         firmware_file: null,
     });
+
+    // Model yang membawa data riset (hanya ada untuk superadmin).
+    const researchModels = useMemo(
+        () =>
+            models
+                .filter((m) => m.research)
+                .map((m) => ({
+                    id: m.id,
+                    name: m.name,
+                    research: m.research as ModelResearch,
+                })) satisfies ResearchModel[],
+        [models],
+    );
 
     const filtered = useMemo(() => {
         if (!search) return models;
@@ -242,7 +345,9 @@ export default function ModelsIndex({
             <div className="flex flex-col gap-6 p-4 md:p-6">
                 {/* Flash message */}
                 {flashMsg && (
-                    <div className={`rounded-lg border px-4 py-3 text-sm ${flashMsg.type === 'success' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700' : 'border-red-500/30 bg-red-500/10 text-red-700'}`}>
+                    <div
+                        className={`rounded-lg border px-4 py-3 text-sm ${flashMsg.type === 'success' ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700' : 'border-red-500/30 bg-red-500/10 text-red-700'}`}
+                    >
                         <span>{flashMsg.text}</span>
                     </div>
                 )}
@@ -250,14 +355,16 @@ export default function ModelsIndex({
                 {/* Header */}
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                     <div>
-                        <h1 className="text-2xl font-bold tracking-tight">{t('models.title')}</h1>
+                        <h1 className="text-2xl font-bold tracking-tight">
+                            {t('models.title')}
+                        </h1>
                         <p className="text-sm text-muted-foreground">
                             {t('models.description', { count: models.length })}
                         </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
                         <div className="relative">
-                            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                             <Input
                                 placeholder={t('models.search_placeholder')}
                                 value={search}
@@ -265,7 +372,10 @@ export default function ModelsIndex({
                                 className="w-full pl-9 sm:w-[240px]"
                             />
                         </div>
-                        <Button className="gap-1.5" onClick={() => setAddOpen(true)}>
+                        <Button
+                            className="gap-1.5"
+                            onClick={() => setAddOpen(true)}
+                        >
                             <Plus className="size-4" />
                             {t('models.add_model')}
                         </Button>
@@ -276,12 +386,17 @@ export default function ModelsIndex({
                 {filtered.length === 0 ? (
                     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed py-16 text-center">
                         <Package className="mb-3 size-10 text-muted-foreground/40" />
-                        <p className="text-muted-foreground">{t('models.no_models')}</p>
+                        <p className="text-muted-foreground">
+                            {t('models.no_models')}
+                        </p>
                     </div>
                 ) : (
                     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {filtered.map((model) => (
-                            <Card key={model.id} className="group overflow-hidden transition-shadow hover:shadow-lg">
+                            <Card
+                                key={model.id}
+                                className="group overflow-hidden transition-shadow hover:shadow-lg"
+                            >
                                 {/* Image */}
                                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted">
                                     {model.image ? (
@@ -309,7 +424,9 @@ export default function ModelsIndex({
                                             size="icon"
                                             variant="secondary"
                                             className="size-8 rounded-full text-red-500 shadow-md hover:bg-red-500 hover:text-white"
-                                            onClick={() => setDeleteTarget(model)}
+                                            onClick={() =>
+                                                setDeleteTarget(model)
+                                            }
                                         >
                                             <Trash2 className="size-3.5" />
                                         </Button>
@@ -317,22 +434,31 @@ export default function ModelsIndex({
                                 </div>
                                 <CardContent className="p-4">
                                     <div className="flex items-start justify-between gap-2">
-                                        <h3 className="font-semibold">{model.name}</h3>
+                                        <h3 className="font-semibold">
+                                            {model.name}
+                                        </h3>
                                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
                                             <Layers className="size-3" />
                                             {model.channelCount} ch
                                         </span>
                                     </div>
                                     {model.description && (
-                                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{model.description}</p>
+                                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                                            {model.description}
+                                        </p>
                                     )}
                                     <div className="mt-3 rounded-lg border p-3 text-xs">
                                         <div className="flex items-center justify-between gap-2">
-                                            <span className="text-muted-foreground">OTA</span>
-                                            <span className="font-mono font-medium">{model.firmwareVersion || '—'}</span>
+                                            <span className="text-muted-foreground">
+                                                OTA
+                                            </span>
+                                            <span className="font-mono font-medium">
+                                                {model.firmwareVersion || '—'}
+                                            </span>
                                         </div>
                                         <div className="mt-1 truncate font-mono text-muted-foreground">
-                                            {model.firmwareFileName || 'No firmware file'}
+                                            {model.firmwareFileName ||
+                                                'No firmware file'}
                                         </div>
                                     </div>
                                     <div className="mt-3 flex gap-2">
@@ -340,19 +466,34 @@ export default function ModelsIndex({
                                             variant="outline"
                                             size="sm"
                                             className="flex-1 gap-1.5"
-                                            onClick={() => openFirmwareDialog(model)}
+                                            onClick={() =>
+                                                openFirmwareDialog(model)
+                                            }
                                         >
                                             <UploadCloud className="size-3.5" />
-                                            Upload OTA
+                                            Firmware Rilis
                                         </Button>
                                         {model.firmwareFileUrl && (
-                                            <Button variant="outline" size="icon-sm" asChild>
-                                                <a href={model.firmwareFileUrl} target="_blank" rel="noreferrer" aria-label={`Download firmware ${model.name}`}>
+                                            <Button
+                                                variant="outline"
+                                                size="icon-sm"
+                                                asChild
+                                            >
+                                                <a
+                                                    href={model.firmwareFileUrl}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    aria-label={`Download firmware ${model.name}`}
+                                                >
                                                     <Download className="size-3.5" />
                                                 </a>
                                             </Button>
                                         )}
-                                        <Button variant="outline" size="icon-sm" asChild>
+                                        <Button
+                                            variant="outline"
+                                            size="icon-sm"
+                                            asChild
+                                        >
                                             <a
                                                 href={`/api/v1/production/models/${encodeURIComponent(model.name)}/firmware`}
                                                 target="_blank"
@@ -371,22 +512,88 @@ export default function ModelsIndex({
                                             <History className="size-3.5" />
                                         </Button>
                                     </div>
+                                    {model.research && (
+                                        <>
+                                            <ResearchRow
+                                                modelName={model.name}
+                                                kind="riset"
+                                                research={model.research}
+                                                onUpload={() =>
+                                                    setResearchUpload({
+                                                        modelId: model.id,
+                                                        kind: 'riset',
+                                                    })
+                                                }
+                                                onList={() =>
+                                                    setResearchList({
+                                                        modelId: model.id,
+                                                        kind: 'riset',
+                                                    })
+                                                }
+                                            />
+                                            {model.research.supportsRescue && (
+                                                <ResearchRow
+                                                    modelName={model.name}
+                                                    kind="rescue"
+                                                    research={model.research}
+                                                    onUpload={() =>
+                                                        setResearchUpload({
+                                                            modelId: model.id,
+                                                            kind: 'rescue',
+                                                        })
+                                                    }
+                                                    onList={() =>
+                                                        setResearchList({
+                                                            modelId: model.id,
+                                                            kind: 'rescue',
+                                                        })
+                                                    }
+                                                />
+                                            )}
+                                        </>
+                                    )}
                                 </CardContent>
                             </Card>
                         ))}
                     </div>
                 )}
 
-                <ModuleModelsSection firmwares={moduleFirmwares} />
+                <ModuleModelsSection
+                    firmwares={moduleFirmwares}
+                    profiles={moduleProfiles}
+                />
+
+                {/* Firmware Riset & Rescue — dialog unggah dan daftar build (superadmin) */}
+                <ResearchFirmwareDialogs
+                    models={researchModels}
+                    uploadTarget={researchUpload}
+                    listTarget={researchList}
+                    onUploadTargetChange={setResearchUpload}
+                    onListTargetChange={setResearchList}
+                />
 
                 {/* ═══ Add Model Dialog ═══ */}
-                <Dialog open={addOpen} onOpenChange={(open) => { setAddOpen(open); if (!open) { createForm.reset(); setAddPreview(null); } }}>
+                <Dialog
+                    open={addOpen}
+                    onOpenChange={(open) => {
+                        setAddOpen(open);
+                        if (!open) {
+                            createForm.reset();
+                            setAddPreview(null);
+                        }
+                    }}
+                >
                     <DialogContent className="sm:max-w-md">
                         <DialogHeader>
                             <DialogTitle>{t('models.add_model')}</DialogTitle>
-                            <DialogDescription>{t('models.add_description')}</DialogDescription>
+                            <DialogDescription>
+                                {t('models.add_description')}
+                            </DialogDescription>
                         </DialogHeader>
-                        <form onSubmit={handleCreate} className="grid gap-4 py-2">
+                        <form
+                            onSubmit={handleCreate}
+                            className="grid gap-4 py-2"
+                        >
                             {/* Image Upload */}
                             <div className="grid gap-2">
                                 <Label>{t('models.image')}</Label>
@@ -395,11 +602,17 @@ export default function ModelsIndex({
                                     onClick={() => addFileRef.current?.click()}
                                 >
                                     {addPreview ? (
-                                        <img src={addPreview} alt="Preview" className="h-full w-full object-cover" />
+                                        <img
+                                            src={addPreview}
+                                            alt="Preview"
+                                            className="h-full w-full object-cover"
+                                        />
                                     ) : (
                                         <div className="flex flex-col items-center gap-2 text-muted-foreground">
                                             <ImagePlus className="size-8" />
-                                            <span className="text-xs">{t('models.click_to_upload')}</span>
+                                            <span className="text-xs">
+                                                {t('models.click_to_upload')}
+                                            </span>
                                         </div>
                                     )}
                                 </div>
@@ -410,47 +623,100 @@ export default function ModelsIndex({
                                     className="hidden"
                                     onChange={handleAddImage}
                                 />
-                                {createForm.errors.image && <p className="text-xs text-red-500">{createForm.errors.image}</p>}
+                                {createForm.errors.image && (
+                                    <p className="text-xs text-red-500">
+                                        {createForm.errors.image}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="add_name">{t('models.name')} *</Label>
+                                <Label htmlFor="add_name">
+                                    {t('models.name')} *
+                                </Label>
                                 <Input
                                     id="add_name"
                                     value={createForm.data.name}
-                                    onChange={(e) => createForm.setData('name', e.target.value)}
+                                    onChange={(e) =>
+                                        createForm.setData(
+                                            'name',
+                                            e.target.value,
+                                        )
+                                    }
                                     placeholder={t('models.name_placeholder')}
                                 />
-                                {createForm.errors.name && <p className="text-xs text-red-500">{createForm.errors.name}</p>}
+                                {createForm.errors.name && (
+                                    <p className="text-xs text-red-500">
+                                        {createForm.errors.name}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="add_channels">Jumlah Channel *</Label>
+                                <Label htmlFor="add_channels">
+                                    Jumlah Channel *
+                                </Label>
                                 <Input
                                     id="add_channels"
                                     type="number"
                                     min={0}
                                     max={255}
                                     value={createForm.data.channel_count}
-                                    onChange={(e) => createForm.setData('channel_count', parseInt(e.target.value) || 0)}
+                                    onChange={(e) =>
+                                        createForm.setData(
+                                            'channel_count',
+                                            parseInt(e.target.value) || 0,
+                                        )
+                                    }
                                     placeholder="e.g. 8"
                                 />
-                                {createForm.errors.channel_count && <p className="text-xs text-red-500">{createForm.errors.channel_count}</p>}
+                                {createForm.errors.channel_count && (
+                                    <p className="text-xs text-red-500">
+                                        {createForm.errors.channel_count}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="add_desc">{t('models.description_label')}</Label>
+                                <Label htmlFor="add_desc">
+                                    {t('models.description_label')}
+                                </Label>
                                 <Textarea
                                     id="add_desc"
                                     value={createForm.data.description}
-                                    onChange={(e) => createForm.setData('description', e.target.value)}
-                                    placeholder={t('models.description_placeholder')}
+                                    onChange={(e) =>
+                                        createForm.setData(
+                                            'description',
+                                            e.target.value,
+                                        )
+                                    }
+                                    placeholder={t(
+                                        'models.description_placeholder',
+                                    )}
                                     rows={3}
                                 />
                             </div>
                             <DialogFooter>
-                                <Button type="button" variant="outline" onClick={() => { setAddOpen(false); createForm.reset(); setAddPreview(null); }}>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => {
+                                        setAddOpen(false);
+                                        createForm.reset();
+                                        setAddPreview(null);
+                                    }}
+                                >
                                     {t('common.cancel')}
                                 </Button>
-                                <Button type="submit" disabled={createForm.processing}>
-                                    {createForm.processing ? <><Loader2 className="mr-2 size-4 animate-spin" />{t('common.saving')}</> : t('models.create')}
+                                <Button
+                                    type="submit"
+                                    disabled={createForm.processing}
+                                >
+                                    {createForm.processing ? (
+                                        <>
+                                            <Loader2 className="mr-2 size-4 animate-spin" />
+                                            {t('common.saving')}
+                                        </>
+                                    ) : (
+                                        t('models.create')
+                                    )}
                                 </Button>
                             </DialogFooter>
                         </form>
@@ -458,11 +724,21 @@ export default function ModelsIndex({
                 </Dialog>
 
                 {/* ═══ Edit Model Dialog ═══ */}
-                <Dialog open={!!editTarget} onOpenChange={(open) => { if (!open) { setEditTarget(null); setEditPreview(null); } }}>
+                <Dialog
+                    open={!!editTarget}
+                    onOpenChange={(open) => {
+                        if (!open) {
+                            setEditTarget(null);
+                            setEditPreview(null);
+                        }
+                    }}
+                >
                     <DialogContent className="sm:max-w-md">
                         <DialogHeader>
                             <DialogTitle>{t('models.edit_model')}</DialogTitle>
-                            <DialogDescription>{t('models.edit_description')}</DialogDescription>
+                            <DialogDescription>
+                                {t('models.edit_description')}
+                            </DialogDescription>
                         </DialogHeader>
                         <form onSubmit={handleEdit} className="grid gap-4 py-2">
                             {/* Image Upload */}
@@ -473,11 +749,17 @@ export default function ModelsIndex({
                                     onClick={() => editFileRef.current?.click()}
                                 >
                                     {editPreview ? (
-                                        <img src={editPreview} alt="Preview" className="h-full w-full object-cover" />
+                                        <img
+                                            src={editPreview}
+                                            alt="Preview"
+                                            className="h-full w-full object-cover"
+                                        />
                                     ) : (
                                         <div className="flex flex-col items-center gap-2 text-muted-foreground">
                                             <ImagePlus className="size-8" />
-                                            <span className="text-xs">{t('models.click_to_upload')}</span>
+                                            <span className="text-xs">
+                                                {t('models.click_to_upload')}
+                                            </span>
                                         </div>
                                     )}
                                 </div>
@@ -488,44 +770,91 @@ export default function ModelsIndex({
                                     className="hidden"
                                     onChange={handleEditImage}
                                 />
-                                {editForm.errors.image && <p className="text-xs text-red-500">{editForm.errors.image}</p>}
+                                {editForm.errors.image && (
+                                    <p className="text-xs text-red-500">
+                                        {editForm.errors.image}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="edit_name">{t('models.name')} *</Label>
+                                <Label htmlFor="edit_name">
+                                    {t('models.name')} *
+                                </Label>
                                 <Input
                                     id="edit_name"
                                     value={editForm.data.name}
-                                    onChange={(e) => editForm.setData('name', e.target.value)}
+                                    onChange={(e) =>
+                                        editForm.setData('name', e.target.value)
+                                    }
                                 />
-                                {editForm.errors.name && <p className="text-xs text-red-500">{editForm.errors.name}</p>}
+                                {editForm.errors.name && (
+                                    <p className="text-xs text-red-500">
+                                        {editForm.errors.name}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="edit_channels">Jumlah Channel *</Label>
+                                <Label htmlFor="edit_channels">
+                                    Jumlah Channel *
+                                </Label>
                                 <Input
                                     id="edit_channels"
                                     type="number"
                                     min={0}
                                     max={255}
                                     value={editForm.data.channel_count}
-                                    onChange={(e) => editForm.setData('channel_count', parseInt(e.target.value) || 0)}
+                                    onChange={(e) =>
+                                        editForm.setData(
+                                            'channel_count',
+                                            parseInt(e.target.value) || 0,
+                                        )
+                                    }
                                 />
-                                {editForm.errors.channel_count && <p className="text-xs text-red-500">{editForm.errors.channel_count}</p>}
+                                {editForm.errors.channel_count && (
+                                    <p className="text-xs text-red-500">
+                                        {editForm.errors.channel_count}
+                                    </p>
+                                )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="edit_desc">{t('models.description_label')}</Label>
+                                <Label htmlFor="edit_desc">
+                                    {t('models.description_label')}
+                                </Label>
                                 <Textarea
                                     id="edit_desc"
                                     value={editForm.data.description}
-                                    onChange={(e) => editForm.setData('description', e.target.value)}
+                                    onChange={(e) =>
+                                        editForm.setData(
+                                            'description',
+                                            e.target.value,
+                                        )
+                                    }
                                     rows={3}
                                 />
                             </div>
                             <DialogFooter>
-                                <Button type="button" variant="outline" onClick={() => { setEditTarget(null); setEditPreview(null); }}>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => {
+                                        setEditTarget(null);
+                                        setEditPreview(null);
+                                    }}
+                                >
                                     {t('common.cancel')}
                                 </Button>
-                                <Button type="submit" disabled={editForm.processing}>
-                                    {editForm.processing ? <><Loader2 className="mr-2 size-4 animate-spin" />{t('common.saving')}</> : t('common.save')}
+                                <Button
+                                    type="submit"
+                                    disabled={editForm.processing}
+                                >
+                                    {editForm.processing ? (
+                                        <>
+                                            <Loader2 className="mr-2 size-4 animate-spin" />
+                                            {t('common.saving')}
+                                        </>
+                                    ) : (
+                                        t('common.save')
+                                    )}
                                 </Button>
                             </DialogFooter>
                         </form>
@@ -533,43 +862,71 @@ export default function ModelsIndex({
                 </Dialog>
 
                 {/* ═══ Firmware Dialog ═══ */}
-                <Dialog open={!!firmwareTarget} onOpenChange={(open) => { if (!open) setFirmwareTarget(null); }}>
+                <Dialog
+                    open={!!firmwareTarget}
+                    onOpenChange={(open) => {
+                        if (!open) setFirmwareTarget(null);
+                    }}
+                >
                     <DialogContent className="sm:max-w-md">
                         <DialogHeader>
-                            <DialogTitle>Upload OTA Firmware</DialogTitle>
+                            <DialogTitle>Upload Firmware Rilis</DialogTitle>
                             <DialogDescription>
-                                {firmwareTarget?.name} · current {firmwareTarget?.firmwareVersion || '—'}
+                                {firmwareTarget?.name} · current{' '}
+                                {firmwareTarget?.firmwareVersion || '—'}
                             </DialogDescription>
                         </DialogHeader>
-                        <form onSubmit={handleFirmwareSubmit} className="grid gap-4 py-2">
+                        <form
+                            onSubmit={handleFirmwareSubmit}
+                            className="grid gap-4 pt-2"
+                        >
                             <div className="rounded-lg border p-3 text-sm">
                                 <div className="flex items-center justify-between gap-3">
-                                    <span className="text-muted-foreground">Current file</span>
+                                    <span className="text-muted-foreground">
+                                        Current file
+                                    </span>
                                     <span className="max-w-[220px] truncate font-mono text-xs">
-                                        {firmwareTarget?.firmwareFileName || '—'}
+                                        {firmwareTarget?.firmwareFileName ||
+                                            '—'}
                                     </span>
                                 </div>
                                 <div className="mt-1 flex items-center justify-between gap-3">
-                                    <span className="text-muted-foreground">Size</span>
+                                    <span className="text-muted-foreground">
+                                        Size
+                                    </span>
                                     <span className="font-mono text-xs">
-                                        {formatBytes(firmwareTarget?.firmwareFileSize ?? null)}
+                                        {formatBytes(
+                                            firmwareTarget?.firmwareFileSize ??
+                                                null,
+                                        )}
                                     </span>
                                 </div>
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="model_ota_firmware_version">Firmware Version *</Label>
+                                <Label htmlFor="model_ota_firmware_version">
+                                    Firmware Version *
+                                </Label>
                                 <Input
                                     id="model_ota_firmware_version"
                                     value={firmwareForm.data.firmware_version}
-                                    onChange={(e) => firmwareForm.setData('firmware_version', e.target.value)}
+                                    onChange={(e) =>
+                                        firmwareForm.setData(
+                                            'firmware_version',
+                                            e.target.value,
+                                        )
+                                    }
                                     placeholder="e.g. v2.0"
                                 />
                                 {firmwareForm.errors.firmware_version && (
-                                    <p className="text-xs text-red-500">{firmwareForm.errors.firmware_version}</p>
+                                    <p className="text-xs text-red-500">
+                                        {firmwareForm.errors.firmware_version}
+                                    </p>
                                 )}
                             </div>
                             <div className="grid gap-2">
-                                <Label htmlFor="model_ota_firmware_file">Firmware File (.bin) *</Label>
+                                <Label htmlFor="model_ota_firmware_file">
+                                    Firmware File (.bin) *
+                                </Label>
                                 <Input
                                     id="model_ota_firmware_file"
                                     type="file"
@@ -577,15 +934,24 @@ export default function ModelsIndex({
                                     ref={firmwareFileRef}
                                     onChange={(e) => {
                                         const file = e.target.files?.[0];
-                                        firmwareForm.setData('firmware_file', file || null);
+                                        firmwareForm.setData(
+                                            'firmware_file',
+                                            file || null,
+                                        );
                                     }}
                                 />
                                 {firmwareForm.errors.firmware_file && (
-                                    <p className="text-xs text-red-500">{firmwareForm.errors.firmware_file}</p>
+                                    <p className="text-xs text-red-500">
+                                        {firmwareForm.errors.firmware_file}
+                                    </p>
                                 )}
                             </div>
                             <DialogFooter>
-                                <Button type="button" variant="outline" onClick={() => setFirmwareTarget(null)}>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => setFirmwareTarget(null)}
+                                >
                                     Cancel
                                 </Button>
                                 <Button
@@ -596,7 +962,9 @@ export default function ModelsIndex({
                                         !firmwareForm.data.firmware_file
                                     }
                                 >
-                                    {firmwareForm.processing ? 'Uploading…' : 'Upload Firmware'}
+                                    {firmwareForm.processing
+                                        ? 'Uploading…'
+                                        : 'Upload Firmware'}
                                 </Button>
                             </DialogFooter>
                         </form>
@@ -604,7 +972,12 @@ export default function ModelsIndex({
                 </Dialog>
 
                 {/* ═══ Firmware Logs Dialog ═══ */}
-                <Dialog open={!!logTarget} onOpenChange={(open) => { if (!open) setLogTarget(null); }}>
+                <Dialog
+                    open={!!logTarget}
+                    onOpenChange={(open) => {
+                        if (!open) setLogTarget(null);
+                    }}
+                >
                     <DialogContent className="sm:max-w-xl">
                         <DialogHeader>
                             <DialogTitle>Firmware Logs</DialogTitle>
@@ -616,38 +989,68 @@ export default function ModelsIndex({
                             {logTarget?.firmwareLogs.length ? (
                                 <div className="divide-y">
                                     {logTarget.firmwareLogs.map((log) => (
-                                        <div key={log.id} className="grid gap-1 p-3 text-sm">
+                                        <div
+                                            key={log.id}
+                                            className="grid gap-1 p-3 text-sm"
+                                        >
                                             <div className="flex items-center justify-between gap-3">
-                                                <span className="font-mono text-xs text-muted-foreground">{log.createdAt || '—'}</span>
-                                                <span className="font-mono text-xs">{log.fromVersion || '—'} -&gt; {log.toVersion || '—'}</span>
+                                                <span className="font-mono text-xs text-muted-foreground">
+                                                    {log.createdAt || '—'}
+                                                </span>
+                                                <span className="font-mono text-xs">
+                                                    {log.fromVersion || '—'}{' '}
+                                                    -&gt; {log.toVersion || '—'}
+                                                </span>
                                             </div>
-                                            <div className="truncate text-xs">{log.fileName || '—'}</div>
+                                            <div className="truncate text-xs">
+                                                {log.fileName || '—'}
+                                            </div>
                                             <div className="flex items-center justify-between text-xs text-muted-foreground">
-                                                <span>{formatBytes(log.fileSize)}</span>
-                                                <span>{log.userName || 'System'}</span>
+                                                <span>
+                                                    {formatBytes(log.fileSize)}
+                                                </span>
+                                                <span>
+                                                    {log.userName || 'System'}
+                                                </span>
                                             </div>
                                         </div>
                                     ))}
                                 </div>
                             ) : (
-                                <div className="py-8 text-center text-sm text-muted-foreground">No firmware logs yet.</div>
+                                <div className="py-8 text-center text-sm text-muted-foreground">
+                                    No firmware logs yet.
+                                </div>
                             )}
                         </div>
                     </DialogContent>
                 </Dialog>
 
                 {/* ═══ Delete Dialog ═══ */}
-                <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+                <AlertDialog
+                    open={!!deleteTarget}
+                    onOpenChange={(open) => {
+                        if (!open) setDeleteTarget(null);
+                    }}
+                >
                     <AlertDialogContent>
                         <AlertDialogHeader>
-                            <AlertDialogTitle>{t('models.delete_model')}</AlertDialogTitle>
+                            <AlertDialogTitle>
+                                {t('models.delete_model')}
+                            </AlertDialogTitle>
                             <AlertDialogDescription>
-                                {t('models.delete_confirm', { name: deleteTarget?.name })}
+                                {t('models.delete_confirm', {
+                                    name: deleteTarget?.name,
+                                })}
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
-                            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-                            <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700">
+                            <AlertDialogCancel>
+                                {t('common.cancel')}
+                            </AlertDialogCancel>
+                            <AlertDialogAction
+                                onClick={handleDelete}
+                                className="bg-red-600 hover:bg-red-700"
+                            >
                                 {t('common.delete')}
                             </AlertDialogAction>
                         </AlertDialogFooter>

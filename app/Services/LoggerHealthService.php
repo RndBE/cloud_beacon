@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Logger;
+use App\Support\BoardModel;
 
 class LoggerHealthService
 {
@@ -20,10 +21,13 @@ class LoggerHealthService
      */
     public static function diagnose(Logger $logger): array
     {
+        // BL-1 has no temperature / humidity sensor, so there is no Environment group for it.
+        $hasEnvironment = BoardModel::variant($logger->model) !== 'BL1';
+
         $checks = array_merge(
             self::checkPower($logger),
             self::checkConnectivity($logger),
-            self::checkEnvironment($logger),
+            $hasEnvironment ? self::checkEnvironment($logger) : [],
             self::checkDeviceHealth($logger),
         );
 
@@ -53,6 +57,10 @@ class LoggerHealthService
                 'checks' => collect($checks)->where('category', 'device')->values()->all(),
             ],
         ];
+
+        if (! $hasEnvironment) {
+            unset($categories['environment']);
+        }
 
         return [
             'status'        => $criticalFail > 0 ? 'critical' : ($totalFail > 0 ? 'warning' : 'healthy'),

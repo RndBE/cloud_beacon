@@ -5,6 +5,7 @@ use App\Http\Controllers\AssistantConversationController;
 use App\Http\Controllers\CloudWebSessionController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DeviceModelController;
+use App\Http\Controllers\DigitalOutputController;
 use App\Http\Controllers\ForwardingLogController;
 use App\Http\Controllers\GcmBindingController;
 use App\Http\Controllers\IntegrationController;
@@ -14,6 +15,7 @@ use App\Http\Controllers\MaintenanceTicketController;
 use App\Http\Controllers\ModeProfileAdminController;
 use App\Http\Controllers\ModeProfileController;
 use App\Http\Controllers\ModuleFirmwareController;
+use App\Http\Controllers\ModuleProfileController;
 use App\Http\Controllers\MqttController;
 use App\Http\Controllers\OtaController;
 use App\Http\Controllers\ProductionController;
@@ -187,6 +189,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('production/module-firmware', [ModuleFirmwareController::class, 'update'])
         ->middleware('permission:production.create')
         ->name('production.module-firmware.update');
+    Route::post('production/module-profile', [ModuleProfileController::class, 'update'])
+        ->middleware('permission:production.create')
+        ->name('production.module-profile.update');
     Route::post('production/modules', [ProductionModuleController::class, 'store'])
         ->middleware('permission:production.create')
         ->name('production.modules.store');
@@ -236,12 +241,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->middleware('permission:production.delete')
         ->name('production.models.destroy');
 
-    // Firmware riset — halaman terpisah dari katalog model, dijaga permission
-    // `production.firmware-research` yang tidak diberikan ke role mana pun,
-    // sehingga hanya superadmin (yang melewati pengecekan permission) yang masuk.
-    Route::get('production/research-firmware', [ResearchFirmwareController::class, 'index'])
-        ->middleware('permission:production.firmware-research')
-        ->name('production.research-firmware.index');
+    // Firmware riset & rescue — dikelola dari kartu model di halaman Models
+    // (tanpa halaman sendiri), dijaga permission `production.firmware-research`
+    // yang tidak diberikan ke role mana pun, sehingga hanya superadmin (yang
+    // melewati pengecekan permission) yang bisa memakainya.
     Route::post('production/research-firmware', [ResearchFirmwareController::class, 'store'])
         ->middleware('permission:production.firmware-research')
         ->name('production.research-firmware.store');
@@ -427,6 +430,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // After a GCM binding SET/RST succeeds on the logger page: which GCM units it holds.
     Route::post('loggers/{id}/gcm-binding', [GcmBindingController::class, 'store'])
         ->name('loggers.gcm-binding');
+    // After a DIGITAL output SET/DEL (or a SENSORS GET on Sync): the outputs the logger holds.
+    Route::put('loggers/{id}/digital-outputs', [DigitalOutputController::class, 'sync'])
+        ->name('loggers.digital-outputs');
     Route::post('loggers/export-config', [LoggerController::class, 'exportConfig'])
         ->name('loggers.export-config');
     Route::put('loggers/{id}/project', [LoggerController::class, 'updateProject'])

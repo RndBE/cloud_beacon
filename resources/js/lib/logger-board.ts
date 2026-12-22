@@ -19,7 +19,7 @@ export function inferBoardVariant(logger: {
     model: string | null;
     connectionType: string | null;
     channelCount: number | null;
-}): 'BL11LEO' | 'BL11' | 'BL110' | 'BL1100' | null {
+}): 'BL11LEO' | 'BL11' | 'BL110' | 'BL1100' | 'BL1' | null {
     const normalized = (logger.model || '')
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, '');
@@ -27,6 +27,9 @@ export function inferBoardVariant(logger: {
     if (normalized.includes('BL1100') || (logger.channelCount ?? 0) >= 8)
         return 'BL1100';
     if (normalized.includes('BL110')) return 'BL110';
+    // BL-1 is its own small board (INFO, NET, RTC, sensors, telemetry, power, logs, OTA, BT). It
+    // must be tested before the cellular fallback so a BL-1 never reads as a BL11.
+    if (normalized === 'BL1') return 'BL1';
     if (normalized.includes('BL11') || logger.connectionType === 'cellular')
         return 'BL11';
     return null;

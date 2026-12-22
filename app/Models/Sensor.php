@@ -29,6 +29,9 @@ class Sensor extends Model
         // Analog
         'channel',
         'analog_mode',
+        // Digital output (mode 3)
+        'default_state',
+        'failsafe',
         // RS232
         'port',
         // Common protocol fields
@@ -48,6 +51,8 @@ class Sensor extends Model
             'scale_factor' => 'float',
             'last_reading_at' => 'datetime',
             'modbus_slave_id' => 'integer',
+            'default_state' => 'integer',
+            'failsafe' => 'integer',
             'function_code' => 'integer',
             'register_address' => 'integer',
             'quantity' => 'integer',

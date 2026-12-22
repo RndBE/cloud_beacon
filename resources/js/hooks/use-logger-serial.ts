@@ -15,6 +15,15 @@ export type JsonRecord = Record<string, unknown>;
 
 export type SerialListener = (message: JsonRecord) => void;
 
+/** Byte-level access to the port while the JSON line pipeline is paused (see rawSession). */
+export interface RawSerialLink {
+    write(data: Uint8Array): Promise<void>;
+    /** Next received byte, or null when none arrived within `timeoutMs`. */
+    readByte(timeoutMs: number): Promise<number | null>;
+    /** Drop whatever has been received but not read yet. */
+    discardInput(): void;
+}
+
 type PendingWaiter = {
     match: (message: JsonRecord) => boolean;
     resolve: (value: JsonRecord) => void;
@@ -27,6 +36,36 @@ export function isWebSerialSupported(): boolean {
 
 function isDomException(error: unknown): error is DOMException {
     return typeof DOMException !== 'undefined' && error instanceof DOMException;
+}
+
+/**
+ * Buka port, dengan beberapa percobaan ulang untuk kegagalan sementara. Tepat setelah port
+ * ditutup (atau saat logger restart karena port dibuka dan menyetel ulang dirinya), Windows
+ * kadang belum melepas port COM-nya, sehingga open() pertama gagal dengan NetworkError dan baru
+ * berhasil beberapa saat kemudian — gejalanya: harus pindah mode bolak-balik sebelum tersambung.
+ */
+async function openPortWithRetry(port: SerialPort, options: SerialOptions) {
+    const attempts = 4;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+            await port.open(options);
+            return;
+        } catch (error) {
+            // Port ternyata sudah terbuka (sisa sesi sebelumnya): pakai saja.
+            if (
+                isDomException(error) &&
+                error.name === 'InvalidStateError' &&
+                port.readable &&
+                port.writable
+            ) {
+                return;
+            }
+            const transient =
+                isDomException(error) && error.name === 'NetworkError';
+            if (!transient || attempt === attempts) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 700));
+        }
+    }
 }
 
 // Menutup dialog pemilih port bukan kegagalan — Chrome menolak requestPort()
@@ -85,6 +124,8 @@ export function useLoggerSerial() {
     const waitersRef = useRef<Set<PendingWaiter>>(new Set());
     const listenersRef = useRef<Set<SerialListener>>(new Set());
     const closingRef = useRef(false);
+    // True while rawSession() owns the port (e.g. a firmware transfer).
+    const rawRef = useRef(false);
 
     const handleLine = useCallback((line: string) => {
         const trimmed = line.replace(/\r$/, '').trim();
@@ -135,6 +176,40 @@ export function useLoggerSerial() {
             }
         },
         [handleLine],
+    );
+
+    // JSON lines in and out: bytes -> TextDecoder -> line splitter, and text -> TextEncoder -> port.
+    const attachText = useCallback(
+        (port: SerialPort) => {
+            if (!port.readable || !port.writable) {
+                throw new Error(
+                    'Port serial tidak menyediakan stream baca/tulis.',
+                );
+            }
+
+            const textDecoder = new TextDecoderStream();
+            readableClosedRef.current = port.readable
+                .pipeTo(
+                    textDecoder.writable as unknown as WritableStream<Uint8Array>,
+                )
+                .catch(() => undefined);
+            const reader = textDecoder.readable.getReader();
+
+            const textEncoder = new TextEncoderStream();
+            writableClosedRef.current = (
+                textEncoder.readable as unknown as ReadableStream<Uint8Array>
+            )
+                .pipeTo(port.writable as unknown as WritableStream<Uint8Array>)
+                .catch(() => undefined);
+            const writer = textEncoder.writable.getWriter();
+
+            readerRef.current = reader;
+            writerRef.current = writer;
+            bufferRef.current = '';
+
+            void pump(reader);
+        },
+        [pump],
     );
 
     const disconnect = useCallback(async () => {
@@ -198,7 +273,7 @@ export function useLoggerSerial() {
     const openPort = useCallback(
         async (port: SerialPort) => {
             if (portRef.current) return; // already connected — avoid double-open
-            await port.open(SERIAL_OPTIONS);
+            await openPortWithRetry(port, SERIAL_OPTIONS);
 
             if (!port.readable || !port.writable) {
                 throw new Error(
@@ -206,33 +281,13 @@ export function useLoggerSerial() {
                 );
             }
 
-            const textDecoder = new TextDecoderStream();
-            readableClosedRef.current = port.readable
-                .pipeTo(
-                    textDecoder.writable as unknown as WritableStream<Uint8Array>,
-                )
-                .catch(() => undefined);
-            const reader = textDecoder.readable.getReader();
-
-            const textEncoder = new TextEncoderStream();
-            writableClosedRef.current = (
-                textEncoder.readable as unknown as ReadableStream<Uint8Array>
-            )
-                .pipeTo(port.writable as unknown as WritableStream<Uint8Array>)
-                .catch(() => undefined);
-            const writer = textEncoder.writable.getWriter();
-
             portRef.current = port;
-            readerRef.current = reader;
-            writerRef.current = writer;
-            bufferRef.current = '';
+            attachText(port);
 
             setConnected(true);
             setPortInfo(port.getInfo());
-
-            void pump(reader);
         },
-        [pump],
+        [attachText],
     );
 
     // Resolve ke false bila operator menutup dialog pemilih port — itu batal,
@@ -284,6 +339,9 @@ export function useLoggerSerial() {
     }, [openPort]);
 
     const sendRaw = useCallback(async (payload: JsonRecord) => {
+        if (rawRef.current) {
+            throw new Error('Port USB sedang dipakai untuk update firmware.');
+        }
         if (!writerRef.current) {
             throw new Error('Belum terhubung ke logger.');
         }
@@ -356,6 +414,117 @@ export function useLoggerSerial() {
         [sendCommandUntil],
     );
 
+    // Hands the open port to `run` as raw bytes (YMODEM is not JSON lines), then puts the JSON
+    // pipeline back. Pending JSON commands are rejected; new ones are refused until `run` settles.
+    const rawSession = useCallback(
+        async <T>(run: (link: RawSerialLink) => Promise<T>): Promise<T> => {
+            const port = portRef.current;
+            if (!port) throw new Error('Belum terhubung ke logger.');
+            if (rawRef.current) throw new Error('Port USB sedang dipakai.');
+            rawRef.current = true;
+
+            for (const waiter of [...waitersRef.current]) {
+                waitersRef.current.delete(waiter);
+                waiter.reject(
+                    new Error('Port USB dipakai untuk update firmware.'),
+                );
+            }
+
+            // Pause the text pipeline: cancelling its reader releases port.readable, closing
+            // its writer releases port.writable.
+            const textReader = readerRef.current;
+            const textWriter = writerRef.current;
+            readerRef.current = null;
+            writerRef.current = null;
+            try {
+                await textReader?.cancel();
+            } catch {
+                /* noop */
+            }
+            await readableClosedRef.current;
+            try {
+                await textWriter?.close();
+            } catch {
+                /* noop */
+            }
+            await writableClosedRef.current;
+
+            const queue: number[] = [];
+            const waker: { wake: (() => void) | null } = { wake: null };
+            let lost = false;
+            let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+            let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+            let loop: Promise<void> = Promise.resolve();
+
+            try {
+                if (!port.readable || !port.writable) {
+                    throw new Error('Port USB tidak bisa dibaca/ditulis.');
+                }
+                const activeReader = port.readable.getReader();
+                const activeWriter = port.writable.getWriter();
+                reader = activeReader;
+                writer = activeWriter;
+                loop = (async () => {
+                    try {
+                        for (;;) {
+                            const { value, done } = await activeReader.read();
+                            if (done) break;
+                            if (value)
+                                for (const byte of value) queue.push(byte);
+                            waker.wake?.();
+                        }
+                    } catch {
+                        lost = true;
+                    } finally {
+                        waker.wake?.();
+                    }
+                })();
+
+                const link: RawSerialLink = {
+                    write: (data) => activeWriter.write(data),
+                    readByte: async (timeoutMs) => {
+                        if (queue.length === 0 && !lost) {
+                            await new Promise<void>((resolve) => {
+                                const timer = setTimeout(done, timeoutMs);
+                                function done() {
+                                    clearTimeout(timer);
+                                    waker.wake = null;
+                                    resolve();
+                                }
+                                waker.wake = done;
+                            });
+                        }
+                        if (queue.length > 0) return queue.shift()!;
+                        if (lost) throw new Error('Kabel USB terputus.');
+                        return null;
+                    },
+                    discardInput: () => {
+                        queue.length = 0;
+                    },
+                };
+                return await run(link);
+            } finally {
+                try {
+                    await reader?.cancel();
+                } catch {
+                    /* noop */
+                }
+                reader?.releaseLock();
+                await loop;
+                writer?.releaseLock();
+                rawRef.current = false;
+                if (portRef.current === port) {
+                    try {
+                        attachText(port);
+                    } catch {
+                        // The port went away during the session; the next command reports it.
+                    }
+                }
+            }
+        },
+        [attachText],
+    );
+
     // Observe every incoming JSON message (e.g. to render provisioning progress).
     // Returns an unsubscribe function.
     const subscribe = useCallback((listener: SerialListener): (() => void) => {
@@ -382,6 +551,7 @@ export function useLoggerSerial() {
         sendCommandUntil,
         // For commands with no reply, e.g. REBOOT.
         sendRaw,
+        rawSession,
         subscribe,
     };
 }

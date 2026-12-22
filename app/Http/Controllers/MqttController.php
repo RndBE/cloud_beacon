@@ -92,11 +92,23 @@ class MqttController extends Controller
             }
         }
 
+        // BL11 leaves the whole network block of INFO empty, so read the modem itself (SIM GET: APN,
+        // network mode, access technology, signal) in the same pass. Best-effort, like POWER above.
+        $simInfo = null;
+        if ($logger && $this->isCellularBoard($logger)) {
+            try {
+                $simInfo = $mqtt->requestSim($idLogger);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning("[MQTT] SIM read failed during info sync for {$idLogger}: {$e->getMessage()}");
+            }
+        }
+
         // Save parsed data to database
         if ($logger) {
             $logger->update(array_merge(
                 array_filter($parsed, fn($v) => $v !== null),
                 $powerRails !== null ? ['power_rails' => $powerRails, 'power_read_at' => now()] : [],
+                $simInfo !== null ? ['sim_info' => $simInfo, 'sim_read_at' => now()] : [],
                 [
                     'status' => 'online',
                     'last_connected_at' => now(),
@@ -112,6 +124,7 @@ class MqttController extends Controller
             'success' => true,
             'data' => $parsed,
             'power' => $powerRails,
+            'sim' => $simInfo,
             'raw' => $info,
         ]);
     }
@@ -226,12 +239,12 @@ class MqttController extends Controller
 
         $parsed = MqttService::parseInfoResponse($info);
 
+        // A cable only proves the PC can talk to the logger, not that the logger reaches the cloud.
+        // So status / last_connected_at / last_seen_at stay as they were: marking it 'online' here
+        // made a logger that is off the internet look connected after a wired sync.
         $logger->update(array_merge(
             array_filter($parsed, fn($v) => $v !== null),
             [
-                'status' => 'online',
-                'last_connected_at' => now(),
-                'last_seen_at' => now(),
                 'last_sync_status' => 'success',
                 'last_sync_error' => null,
                 'last_synced_at' => now(),
@@ -425,7 +438,7 @@ class MqttController extends Controller
                     'rs485' => ['device_name', 'scale_factor', 'function_code', 'register_address', 'quantity', 'baudrate', 'serial_format', 'fast_poll'],
                     'rs232' => ['scale_factor'],
                     'analog' => ['min_value', 'max_value', 'analog_mode'],
-                    'digital' => ['analog_mode', 'scale_factor'],
+                    'digital' => ['analog_mode', 'scale_factor', 'default_state', 'failsafe'],
                     default => [],
                 };
                 foreach ($compareFields as $field) {
@@ -788,7 +801,7 @@ class MqttController extends Controller
                     'rs485' => ['device_name', 'scale_factor', 'function_code', 'register_address', 'quantity', 'baudrate', 'serial_format', 'fast_poll'],
                     'rs232' => ['scale_factor'],
                     'analog' => ['min_value', 'max_value', 'analog_mode'],
-                    'digital' => ['analog_mode', 'scale_factor'],
+                    'digital' => ['analog_mode', 'scale_factor', 'default_state', 'failsafe'],
                     default => [],
                 };
                 foreach ($compareFields as $field) {
@@ -880,6 +893,8 @@ class MqttController extends Controller
                 'port' => $ds['port'] ?? null,
                 'channel' => $ds['channel'] ?? null,
                 'analog_mode' => $ds['analog_mode'] ?? null,
+                'default_state' => $ds['default_state'] ?? null,
+                'failsafe' => $ds['failsafe'] ?? null,
                 'status' => 'active',
             ]);
             $synced[] = $sensor->id;
@@ -910,6 +925,8 @@ class MqttController extends Controller
                     'send_enabled' => $ds['send_enabled'] ?? $sensor->send_enabled,
                     'fast_poll' => $ds['fast_poll'] ?? $sensor->fast_poll,
                     'analog_mode' => $ds['analog_mode'] ?? $sensor->analog_mode,
+                    'default_state' => $ds['default_state'] ?? $sensor->default_state,
+                    'failsafe' => $ds['failsafe'] ?? $sensor->failsafe,
                     'status' => 'active',
                 ]);
                 $synced[] = $sensor->id;

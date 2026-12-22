@@ -32,7 +32,7 @@ class BoardModel
     }
 
     /**
-     * BL11LEO / BL11 / BL110 / BL1100, or null when nothing identifies the board.
+     * BL11LEO / BL11 / BL110 / BL1100 / BL1, or null when nothing identifies the board.
      *
      * Mirrors inferBoardVariant() in resources/js/pages/loggers/protocol.tsx, in the same order:
      * LEO first (its model also contains "BL11"), then BL1100 before BL110 for the same reason.
@@ -53,6 +53,10 @@ class BoardModel
         }
         if (str_contains($normalized, 'BL110')) {
             return 'BL110';
+        }
+        // BL-1: its own small board; before the cellular fallback so it never reads as a BL11.
+        if ($normalized === 'BL1') {
+            return 'BL1';
         }
         if (str_contains($normalized, 'BL11') || $connectionType === 'cellular') {
             return 'BL11';
@@ -75,7 +79,7 @@ class BoardModel
     {
         return match ($variant) {
             'BL1100' => ['sensor' => 50, 'mapping' => 43],
-            'BL11', 'BL110', 'BL11LEO' => ['sensor' => 16, 'mapping' => 9],
+            'BL1', 'BL11', 'BL110', 'BL11LEO' => ['sensor' => 16, 'mapping' => 9],
             default => null,
         };
     }

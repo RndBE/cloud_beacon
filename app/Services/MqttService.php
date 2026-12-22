@@ -167,6 +167,55 @@ class MqttService
     }
 
     /**
+     * Read the cellular modem state of a BL11 (SIM GET). Best-effort like requestPower(): null when
+     * the board answers nothing usable, so a sync never fails because of it.
+     */
+    public function requestSim(string $idLogger, int $timeout = 10): ?array
+    {
+        $result = $this->sendProtocolCommand($idLogger, ['SIM' => ['cmd' => 'GET']], 'SIM', $timeout);
+
+        if (! ($result['success'] ?? false)) {
+            return null;
+        }
+
+        $sim = $result['data']['SIM'] ?? null;
+
+        return is_array($sim) ? self::parseSimResponse($sim) : null;
+    }
+
+    /**
+     * Normalise the {"SIM":{...}} body (spec §3.11, plus the `netmode` and `rat` fields current
+     * firmware adds): `{"status":"ON","csq":18,"net":1,"apn":"internet","netmode":"AUTO","rat":"LTE"}`.
+     * Fields a firmware does not send stay null rather than being guessed.
+     *
+     * `rssi` (dBm) is optional: stored only when the firmware sends it.
+     *
+     * @return array{status:?string,csq:?int,rssi:?int,net:?int,apn:?string,netmode:?string,rat:?string}|null
+     */
+    public static function parseSimResponse(array $sim): ?array
+    {
+        $text = fn (string $key): ?string => isset($sim[$key]) && is_string($sim[$key]) && trim($sim[$key]) !== ''
+            ? trim($sim[$key])
+            : null;
+        $int = fn (string $key): ?int => isset($sim[$key]) && is_numeric($sim[$key]) ? (int) $sim[$key] : null;
+
+        $parsed = [
+            'status' => ($status = $text('status')) !== null ? strtoupper($status) : null,
+            'csq' => $int('csq'),
+            'rssi' => $int('rssi'),
+            'net' => $int('net'),
+            'apn' => $text('apn'),
+            'netmode' => ($netmode = $text('netmode')) !== null ? strtoupper($netmode) : null,
+            'rat' => $text('rat'),
+        ];
+
+        // A reply that carried none of the fields (e.g. {"status":"NOT_SUPPORTED"} only) is no reading.
+        return count(array_filter($parsed, fn ($v) => $v !== null)) > 0 && $parsed['status'] !== 'NOT_SUPPORTED'
+            ? $parsed
+            : null;
+    }
+
+    /**
      * Parse INFO response into structured data for the logger model.
      *
      * Supports two formats:
@@ -398,15 +447,18 @@ class MqttService
     }
 
     /**
-     * TEMPORARY: Send SENSORS GET_ALL for comparison testing.
+     * SENSORS GET_ALL — only adds live values (value/unit) to a sync that already has the config
+     * from GET, so it must never hold the sync hostage. A healthy logger answers in under a second;
+     * one that never answers used to cost the full regular timeout (15s) on every sync. Cap it.
      */
-    public function requestSensorsGetAll(string $idLogger): ?array
+    public function requestSensorsGetAll(string $idLogger, int $timeout = 5): ?array
     {
         return $this->sendAndWait(
             $idLogger,
             json_encode(['SENSORS' => ['cmd' => 'GET_ALL']]),
             'SENSORS GET_ALL',
             fn (array $data) => $data['SENSORS'] ?? null,
+            $timeout,
         );
     }
 
@@ -2188,8 +2240,9 @@ class MqttService
      * @param  callable  $extractor  fn(array $data): mixed — extracts desired value from decoded JSON
      * @return array|null
      */
-    private function sendAndWait(string $idLogger, string $payload, string $label, callable $extractor): mixed
+    private function sendAndWait(string $idLogger, string $payload, string $label, callable $extractor, ?int $timeout = null): mixed
     {
+        $timeout ??= $this->timeout;
         $pubTopic = "pub_{$idLogger}";
         $subTopic = "sub_{$idLogger}";
         $clientId = $this->clientPrefix.uniqid();
@@ -2241,7 +2294,7 @@ class MqttService
             $mqtt->publish($subTopic, $payload, 0);
 
             $startTime = microtime(true);
-            while ($response === null && (microtime(true) - $startTime) < $this->timeout) {
+            while ($response === null && (microtime(true) - $startTime) < $timeout) {
                 $mqtt->loopOnce(microtime(true) - $startTime, true);
                 usleep(100_000);
             }
