@@ -88,7 +88,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
-import { postJson } from '@/lib/csrf-fetch';
+import { postJson, putJson } from '@/lib/csrf-fetch';
 import {
     fetchMapSlots,
     fetchSensorNames as fetchSensorNamesViaMqtt,
@@ -769,21 +769,13 @@ async function saveDigitalOutputs(
     loggerId: string,
     outputs: LogicOutConfig[],
 ): Promise<void> {
-    const res = await fetch(`/loggers/${loggerId}/digital-outputs`, {
-        method: 'PUT',
-        headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-CSRF-TOKEN': csrfToken(),
-        },
-        body: JSON.stringify({
-            outputs: outputs.map((o) => ({
-                ch: o.ch,
-                name: o.name,
-                default_state: o.defaultState,
-                failsafe: o.failsafe,
-            })),
-        }),
+    const res = await putJson(`/loggers/${loggerId}/digital-outputs`, {
+        outputs: outputs.map((o) => ({
+            ch: o.ch,
+            name: o.name,
+            default_state: o.defaultState,
+            failsafe: o.failsafe,
+        })),
     });
     if (!res.ok) throw new Error(`Server merespons ${res.status}.`);
 }

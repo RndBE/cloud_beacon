@@ -119,6 +119,23 @@ test('the logger protocol page sends its POSTs through the shared XSRF-cookie he
 
     // A page-local copy used the meta token only, which goes stale on a long-open tab and made
     // POST /loggers/{id}/gcm-binding fail with 419.
-    assert.match(src, /import \{ postJson \} from '@\/lib\/csrf-fetch';/);
+    assert.match(
+        src,
+        /import \{ postJson, putJson \} from '@\/lib\/csrf-fetch';/,
+    );
     assert.doesNotMatch(src, /function postJson\(/);
+});
+
+test('the logger protocol page saves digital outputs through the shared helper', () => {
+    const src = require('node:fs').readFileSync(
+        path.resolve(__dirname, '../../resources/js/pages/loggers/protocol.tsx'),
+        'utf8',
+    );
+
+    // It called an undefined csrfToken(), so the save threw before any request was sent.
+    assert.match(
+        src,
+        /putJson\(`\/loggers\/\$\{loggerId\}\/digital-outputs`/,
+    );
+    assert.doesNotMatch(src, /csrfToken\(/);
 });
