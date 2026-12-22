@@ -186,6 +186,15 @@ class LoggerController extends Controller
             ],
         ];
 
+        // The model's firmware .bin, offered on the Firmware tab for an update over the USB cable.
+        $firmwareModel = $logger->deviceModel;
+        $serialFirmware = $firmwareModel?->firmware_file_path ? [
+            'version' => $firmwareModel->firmware_version,
+            'fileName' => $firmwareModel->firmware_file_name ?: basename($firmwareModel->firmware_file_path),
+            'url' => '/'.ltrim($firmwareModel->firmware_file_path, '/'),
+            'size' => $firmwareModel->firmware_file_size,
+        ] : null;
+
         $loggerData = [
             'id' => IdHasher::encode($logger->id),
             'canManage' => $logger->isManageableBy(auth()->user()),
@@ -209,6 +218,7 @@ class LoggerController extends Controller
             // toggle MQTT/Serial dan memaksa jalur USB. Satu sumber kebenaran
             // dengan Add Logger: ProductionController::transportFor().
             'transport' => ProductionController::transportFor($logger->model, $logger->serial_number),
+            'serialFirmware' => $serialFirmware,
             // Jadwal Iridium yang terakhir dibaca dari alat. Cache panel di frontend
             // cuma bertahan selama halaman hidup, jadi tanpa ini card Jadwal Iridium
             // kosong lagi tiap refresh meski alatnya jelas punya jadwal.
@@ -235,6 +245,8 @@ class LoggerController extends Controller
             'humidity' => $logger->humidity,
             'power' => $logger->power_rails,
             'powerReadAt' => $logger->power_read_at?->format('Y-m-d H:i:s'),
+            'simInfo' => $logger->sim_info,
+            'simReadAt' => $logger->sim_read_at?->format('Y-m-d H:i:s'),
             'sdcardTotal' => $logger->sdcard_total,
             'sdcardUsed' => $logger->sdcard_used,
             'gpsLat' => $logger->gps_lat,
@@ -277,6 +289,8 @@ class LoggerController extends Controller
                 'scaleFactor' => $s->scale_factor,
                 'channel' => $s->channel,
                 'analogMode' => $s->analog_mode,
+                'defaultState' => $s->default_state,
+                'failsafe' => $s->failsafe,
                 'port' => $s->port,
                 'lcdEnabled' => $s->lcd_enabled,
                 'logEnabled' => $s->log_enabled,

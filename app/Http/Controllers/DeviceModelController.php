@@ -15,13 +15,25 @@ class DeviceModelController extends Controller
 {
     public function index(): Response
     {
-        $models = DeviceModel::with(['firmwareLogs' => fn($query) => $query
-                ->with('user:id,name')
-                ->latest(),
-            ])
+        // Firmware riset & rescue hanya untuk pengguna dengan permission ini
+        // (praktis superadmin). Bagi yang lain datanya tidak dikirim sama sekali.
+        $canResearch = (bool) auth()->user()?->hasPermission('production.firmware-research');
+
+        $relations = ['firmwareLogs' => fn($query) => $query
+            ->with('user:id,name')
+            ->latest(),
+        ];
+        if ($canResearch) {
+            $relations['researchFirmwares'] = fn($query) => $query
+                ->with('uploader:id,name')
+                ->orderByDesc('created_at');
+        }
+
+        $models = DeviceModel::with($relations)
             ->orderBy('name')
             ->get()
             ->map(fn(DeviceModel $m) => [
+                'research' => $canResearch ? ResearchFirmwareController::payload($m) : null,
                 'id' => $m->id,
                 'name' => $m->name,
                 'description' => $m->description,
@@ -50,6 +62,8 @@ class DeviceModelController extends Controller
             'models' => $models,
             // Module models (Security System, EWS, GCM) and their OTA firmware.
             'moduleFirmwares' => ModuleFirmwareController::rows(),
+            // Name / description / photo of the module cards (null fields fall back to defaults).
+            'moduleProfiles' => ModuleProfileController::rows(),
         ]);
     }
 

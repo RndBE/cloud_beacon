@@ -40,6 +40,7 @@ import {
 import {
     forwardRef,
     useEffect,
+    useCallback,
     useImperativeHandle,
     useMemo,
     useRef,
@@ -157,6 +158,7 @@ import type {
 } from '@/lib/router-config';
 export { inferBoardVariant } from '@/lib/logger-board';
 import type { BreadcrumbItem } from '@/types';
+import { SensorPicker } from './sensor-picker';
 
 type JsonValue =
     | string
@@ -260,6 +262,14 @@ export interface ProtocolLogger {
     sensors: ProtocolSensor[];
 }
 
+// Sync steps a BL-1 does not have (see isBl1Board).
+const BL1_UNSUPPORTED_STEPS = [
+    'Power Output',
+    'Sensor Pintu',
+    'Buzzer Alert',
+    'Modbus TCP',
+];
+
 type ProtocolTabKey =
     | 'system'
     | 'network'
@@ -333,6 +343,9 @@ export interface ProtocolSensor {
     value: number;
     connectionType: string | null;
     analogMode: number | null;
+    // Digital output (mode 3) only.
+    defaultState?: number | null;
+    failsafe?: number | null;
     modbusSlaveId: number | null;
     port: number | null;
     channel: number | null;
@@ -704,10 +717,76 @@ function GcmSubCard({
 // Config  → {"SENSORS":{"cmd":"SET","type":"DIGITAL","ch":N,"mode":3,"s":[name,default,failsafe]}}
 // Control → {"SENSORS":{"cmd":"CTRL","type":"DIGITAL","ch":N,"state":0|1}}
 // Delete  → {"SENSORS":{"cmd":"DEL","type":"DIGITAL","ch":N}}
-// State is NOT read here: the channel name + Aktif/Non-Aktif status come from the global
-// "Sync from Device" (synced DB sensors). ON/OFF/Hapus only show for channels the device has
-// configured (else CTRL → "ERR not output").
-type LogicOutDevice = { ch: number; name: string; value: number };
+// Rows come from the logger's sensors in the DB, which this card keeps current: after a SET or
+// DEL the logger acknowledged, and after the Module card's Sync read SENSORS GET, the full list is
+// mirrored with PUT /loggers/{id}/digital-outputs. ON/OFF/Hapus only show for channels the device
+// has configured (else CTRL → "ERR not output").
+type LogicOutDevice = {
+    ch: number;
+    name: string;
+    value: number;
+    defaultState?: number | null;
+    failsafe?: number | null;
+};
+type LogicOutConfig = {
+    ch: number;
+    name: string;
+    defaultState: number;
+    failsafe: number;
+};
+
+// The mode-3 entries of a SENSORS GET reply: {"SENSORS":{"digital":[{"ch":1,"mode":3,
+// "s":["LED1",0,0]}, …]}} (s may also be a list of rows). Null when the reply is not a sensor
+// list at all, so a failed read never clears the panel.
+function parseDigitalOutputs(reply: unknown): LogicOutConfig[] | null {
+    const root =
+        reply && typeof reply === 'object'
+            ? ((reply as Record<string, unknown>).SENSORS ?? reply)
+            : null;
+    if (!root || typeof root !== 'object' || Array.isArray(root)) return null;
+    const groups =
+        (root as Record<string, unknown>).digital ??
+        (root as Record<string, unknown>).DIGITAL ??
+        [];
+    if (!Array.isArray(groups)) return null;
+    const outputs: LogicOutConfig[] = [];
+    for (const group of groups) {
+        if (!group || typeof group !== 'object') continue;
+        const g = group as { ch?: unknown; mode?: unknown; s?: unknown };
+        if (Number(g.mode) !== 3 || !Array.isArray(g.s)) continue;
+        const row = (Array.isArray(g.s[0]) ? g.s[0] : g.s) as unknown[];
+        outputs.push({
+            ch: Number(g.ch) || 1,
+            name: String(row[0] ?? `Relay${Number(g.ch) || 1}`),
+            defaultState: Number(row[1]) === 1 ? 1 : 0,
+            failsafe: Number(row[2]) === 1 ? 1 : 0,
+        });
+    }
+    return outputs;
+}
+
+async function saveDigitalOutputs(
+    loggerId: string,
+    outputs: LogicOutConfig[],
+): Promise<void> {
+    const res = await fetch(`/loggers/${loggerId}/digital-outputs`, {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-TOKEN': csrfToken(),
+        },
+        body: JSON.stringify({
+            outputs: outputs.map((o) => ({
+                ch: o.ch,
+                name: o.name,
+                default_state: o.defaultState,
+                failsafe: o.failsafe,
+            })),
+        }),
+    });
+    if (!res.ok) throw new Error(`Server merespons ${res.status}.`);
+}
 type LogicOutRow = {
     name: string;
     defaultState: number;
@@ -721,11 +800,14 @@ function LogicOutCard({
     devices,
     canSend,
     command,
+    persist,
 }: {
     maxChannels: number;
     devices: LogicOutDevice[];
     canSend: boolean;
     command: (module: string, payload: Payload) => Promise<CommandResult>;
+    // Mirrors the configured channels into the DB after the logger acknowledged a change.
+    persist: (outputs: LogicOutConfig[]) => Promise<void>;
 }) {
     const [rows, setRows] = useState<LogicOutRow[]>(() =>
         Array.from({ length: maxChannels }, (_, i) => ({
@@ -754,6 +836,14 @@ function LogicOutCard({
                 return {
                     ...row,
                     name: dev.name || row.name,
+                    defaultState:
+                        dev.defaultState != null
+                            ? Number(dev.defaultState)
+                            : row.defaultState,
+                    failsafe:
+                        dev.failsafe != null
+                            ? Number(dev.failsafe)
+                            : row.failsafe,
                     configured: true,
                     active: Number(dev.value) === 1,
                 };
@@ -815,7 +905,40 @@ function LogicOutCard({
             },
             `Channel ${ch} disimpan`,
         );
-        if (ok) update(idx, { configured: true });
+        if (ok) {
+            update(idx, { configured: true });
+            void mirror(
+                rows.map((r, i) =>
+                    i === idx ? { ...r, configured: true } : r,
+                ),
+            );
+        }
+    }
+
+    // The logger already holds the change; a failed mirror only means a reload shows old values.
+    async function mirror(next: LogicOutRow[]) {
+        try {
+            await persist(
+                next.flatMap((r, i) =>
+                    r.configured
+                        ? [
+                              {
+                                  ch: i + 1,
+                                  name: r.name,
+                                  defaultState: r.defaultState,
+                                  failsafe: r.failsafe,
+                              },
+                          ]
+                        : [],
+                ),
+            );
+        } catch (e) {
+            pushToast({
+                title: 'Digital Output belum tercatat di server',
+                description: e instanceof Error ? e.message : undefined,
+                variant: 'error',
+            });
+        }
     }
 
     async function control(idx: number, state: 0 | 1) {
@@ -837,7 +960,14 @@ function LogicOutCard({
             { SENSORS: { cmd: 'DEL', type: 'DIGITAL', ch } },
             `Channel ${ch} dihapus`,
         );
-        if (ok) update(idx, { configured: false, active: false });
+        if (ok) {
+            update(idx, { configured: false, active: false });
+            void mirror(
+                rows.map((r, i) =>
+                    i === idx ? { ...r, configured: false, active: false } : r,
+                ),
+            );
+        }
     }
 
     return (
@@ -1462,8 +1592,12 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
         // uses) — NOT the heuristic `type` field, which guessType never sets to 'digital-output'.
         // The Logic OUT tab hydrates each channel's name from here and shows Aktif/Non-Aktif from
         // the synced value (1 = ON, 0 = OFF) — so the Module sync never needs its own SENSORS GET.
+        // Set by the Module Sync's SENSORS GET: what the logger holds right now.
+        const [digitalRead, setDigitalRead] = useState<LogicOutConfig[] | null>(
+            null,
+        );
         const digitalOutputs = useMemo(() => {
-            const list: { ch: number; name: string; value: number }[] = [];
+            const list: LogicOutDevice[] = [];
             for (const s of logger.sensors) {
                 if (
                     s.connectionType === 'digital' &&
@@ -1474,11 +1608,22 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                         ch: s.channel,
                         name: s.name,
                         value: Number(s.value ?? 0),
+                        defaultState: s.defaultState ?? null,
+                        failsafe: s.failsafe ?? null,
                     });
                 }
             }
-            return list;
-        }, [logger.sensors]);
+            if (!digitalRead) return list;
+            return digitalRead.map((o) => ({
+                ...o,
+                value: list.find((d) => d.ch === o.ch)?.value ?? 0,
+            }));
+        }, [logger.sensors, digitalRead]);
+        const persistDigitalOutputs = useCallback(
+            (outputs: LogicOutConfig[]) =>
+                saveDigitalOutputs(logger.id, outputs),
+            [logger.id],
+        );
         // Current device mapping (slot -> sensor name) shown to the user; sourced from MAP_DATA GET.
         // A row with name === '' is an unsaved placeholder waiting for the user to pick a sensor.
         const [mapSlots, setMapSlots] = useState<
@@ -1557,9 +1702,18 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
         const isSatelliteBoard = variant === 'BL11LEO';
         const isCellularBoard = variant === 'BL11';
         const isEthernetBoard = variant === 'BL110' || variant === 'BL1100';
+        // BL-1 only has INFO, NET, RTC, SENSORS, MAP_DATA, SENT_60S/1S, POWER, RESEND, FTP, OTA,
+        // BT and REBOOT: no Power Output / Sensor Door / Alert, Modbus TCP, Router, SIM or Module.
+        const isBl1Board = variant === 'BL1';
         const routerTelemetrySupported = firmwareSupportsRouterTelemetry(
             logger.firmwareVersion,
         );
+        // Telemetry (SENT_60S / SENT_1S) exists on BL-1 from the start, whatever firmware it reports.
+        const telemetrySupported = routerTelemetrySupported || isBl1Board;
+        // BL11 (cellular) has no external router to poll: its own modem is read through SIM, so the
+        // Router card and its ROUTER GET are hidden there.
+        const routerSupported =
+            routerTelemetrySupported && !isCellularBoard && !isBl1Board;
         const gcmAutoSupported = firmwareSupportsGcmAuto(
             logger.firmwareVersion,
         );
@@ -2351,7 +2505,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                 },
             ];
 
-            if (isEthernetBoard) {
+            if (isEthernetBoard || isBl1Board) {
                 steps.push({
                     // MODBUSTCP GET → {"MODBUSTCP":{"enable":1,"port":502}}.
                     label: 'Modbus TCP',
@@ -2572,7 +2726,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
             }
 
             // Firmware < 2.2.3 has neither command — skip both reads rather than time out on them.
-            if (routerTelemetrySupported) {
+            if (telemetrySupported) {
                 steps.push({
                     // SENT_60S GET → {"SENT_60S":{"enable":1}}, SENT_1S GET → {"SENT_1S":{"enable":1}}.
                     // One overlay row for both; a failure of one still applies the other.
@@ -2609,7 +2763,9 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                         if (errors.length === 2) throw new Error(errors[0]);
                     },
                 });
+            }
 
+            if (routerSupported) {
                 steps.push({
                     // ROUTER GET → config (slave/function/baudrate/format/pct_range/p) + live values.
                     label: 'Router',
@@ -2702,8 +2858,14 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
             ];
             const failedReads: string[] = [];
             const groupedSteps = syncGroups.flatMap((group) => {
-                const members = steps.filter((s) =>
-                    group.members.includes(s.label),
+                const members = steps.filter(
+                    (s) =>
+                        group.members.includes(s.label) &&
+                        // BL-1 has no Power Output / Sensor Door / Alert / Modbus TCP.
+                        !(
+                            isBl1Board &&
+                            BL1_UNSUPPORTED_STEPS.includes(s.label)
+                        ),
                 );
                 if (members.length === 0) return [];
                 return [
@@ -2926,10 +3088,35 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                     await bindingStep.run();
                 },
             };
+            // Digital Output: read the configured outputs from the logger and mirror them into the
+            // DB. Best-effort, like EWS: a failed read leaves the panel as it was.
+            const digitalStep = {
+                label: 'Digital Output',
+                description: 'Membaca konfigurasi digital output…',
+                icon: Power,
+                run: async () => {
+                    try {
+                        const r = await gcmGet('SENSORS', {
+                            SENSORS: { cmd: 'GET' },
+                        });
+                        const outputs = r.success
+                            ? parseDigitalOutputs(r.data)
+                            : null;
+                        if (!outputs) return;
+                        setDigitalRead(outputs);
+                        await saveDigitalOutputs(logger.id, outputs);
+                    } catch {
+                        /* non-fatal */
+                    }
+                },
+            };
+            // BL11 (cellular) only has Digital Output in the Module card — no EWS / GCM to read.
             await runSyncSteps(
                 'Sinkronisasi Module',
                 `Mengambil data terbaru dari ${logger.deviceIdentifier}…`,
-                [moduleStep, mappingStep],
+                isCellularBoard
+                    ? [digitalStep]
+                    : [moduleStep, digitalStep, mappingStep],
             );
             setLoading(null);
             if (errBox.msg) setGcmError(errBox.msg);
@@ -3583,6 +3770,20 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
             });
         }
 
+        // sensor name → the other slots that already map it, for the picker's "used" tag.
+        function mapUsedSlots(exceptSlot: number): Map<string, number[]> {
+            const used = new Map<string, number[]>();
+            for (const entry of mapSlots) {
+                if (entry.slot === exceptSlot) continue;
+                if (!entry.name || entry.name === 'none') continue;
+                used.set(entry.name, [
+                    ...(used.get(entry.name) ?? []),
+                    entry.slot,
+                ]);
+            }
+            return used;
+        }
+
         function addMapping() {
             const used = new Set(mapSlots.map((entry) => entry.slot));
             let next = 1;
@@ -4125,38 +4326,15 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                                             ))}
                                     </SelectContent>
                                 </Select>
-                                <Select
+                                <SensorPicker
+                                    slot={slot}
                                     value={name}
-                                    onValueChange={(value) =>
+                                    options={sensorNamePool}
+                                    usedSlots={mapUsedSlots(slot)}
+                                    onSelect={(value) =>
                                         assignSlot(slot, value)
                                     }
-                                >
-                                    <SelectTrigger size="sm" className="flex-1">
-                                        <SelectValue placeholder="— pilih sensor —" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {/* "none" is the firmware sentinel for an empty slot. */}
-                                        <SelectItem value="none">
-                                            none
-                                        </SelectItem>
-                                        {sensorNamePool.map((option) => (
-                                            <SelectItem
-                                                key={option}
-                                                value={option}
-                                            >
-                                                {option}
-                                            </SelectItem>
-                                        ))}
-                                        {/* Keep a saved name selectable even if device no longer reports it. */}
-                                        {name !== '' &&
-                                            name !== 'none' &&
-                                            !sensorNamePool.includes(name) && (
-                                                <SelectItem value={name}>
-                                                    {name} (tidak terdaftar)
-                                                </SelectItem>
-                                            )}
-                                    </SelectContent>
-                                </Select>
+                                />
                             </li>
                         ))}
                     </ul>
@@ -4457,8 +4635,8 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                                     }
                                 >
                                     {unreadOption(doorCloseState)}
-                                    <option value="1">LOW = closed</option>
-                                    <option value="0">LOW = open</option>
+                                    <option value="1">NC</option>
+                                    <option value="0">NO</option>
                                 </select>
                             </Field>
                         </div>
@@ -4721,7 +4899,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
         const deviceConfigRow = (
             <>
                 {/* NET — Ethernet (BL110/BL1100). DHCP hides the static fields & sends d:[1]; Static sends d:[0, …]. */}
-                {isEthernetBoard && (
+                {(isEthernetBoard || isBl1Board) && (
                     <CommandCard title="NET" icon={Network}>
                         {netIsDhcp ? (
                             // DHCP: just the mode selector + SET mepet to its right.
@@ -5263,7 +5441,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
 
                 {/* Telemetry publish intervals — SENT_60S and SENT_1S share one card, stacked.
                 Both this card and Router need firmware 2.2.3+. */}
-                {routerTelemetrySupported && (
+                {telemetrySupported && (
                     <CommandCard title="Telemetry" icon={Timer}>
                         <div className="grid gap-3">
                             {(
@@ -5319,7 +5497,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
 
                 {/* ROUTER — cellular router polled over RS485 Modbus RTU. Parameters use the same
                 shape and data types as an RS485 sensor. Disabled → only the Enable selector. */}
-                {routerTelemetrySupported && (
+                {routerSupported && (
                     <CommandCard
                         title="Router"
                         icon={RouterIcon}
@@ -5817,9 +5995,11 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                         disabled={ioLocked}
                         className={`min-w-0 space-y-4 ${ioLocked ? 'pointer-events-none opacity-50 select-none' : ''}`}
                     >
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {ioCards}
-                        </div>
+                        {!isBl1Board && (
+                            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                {ioCards}
+                            </div>
+                        )}
                         <div className="grid gap-4 lg:grid-cols-3">
                             {deviceConfigRow}
                         </div>
@@ -8681,6 +8861,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                             devices={digitalOutputs}
                             canSend={canSend}
                             command={gcmGet}
+                            persist={persistDigitalOutputs}
                         />
                     </TabsContent>
 

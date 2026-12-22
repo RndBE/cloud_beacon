@@ -51,7 +51,7 @@ import {
     HeartPulse,
     ShieldAlert,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LoggerToaster } from '@/components/logger-toaster';
 import { DtypeSelect } from '@/components/loggers/dtype-select';
@@ -156,6 +156,8 @@ import type {
 } from './protocol';
 import type { LeoSendConfig, ProtocolLogger } from './protocol';
 import { SecurityCamCard } from './security-cam-card';
+import { SerialFirmwareUpdate } from './serial-firmware-update';
+import type { SerialFirmware } from './serial-firmware-update';
 
 interface SensorItem {
     id: number;
@@ -245,6 +247,17 @@ type PowerRails = Partial<
     Record<'bat' | 'out5' | 'out12' | 'out24', PowerRailReading>
 >;
 
+/** Hasil SIM GET (BL11), disimpan saat sinkron INFO. Field yang tidak dikirim firmware null. */
+interface SimInfo {
+    status: string | null;
+    csq: number | null;
+    rssi: number | null;
+    net: number | null;
+    apn: string | null;
+    netmode: string | null;
+    rat: string | null;
+}
+
 interface LoggerDetail {
     id: string;
     canManage: boolean;
@@ -263,10 +276,18 @@ interface LoggerDetail {
     /** UTC offset in hours, as the device RTC takes it. */
     timezoneOffset: number;
     macAddress: string;
+    /** Dari GET INFO (indeks 14-16); string, kosong/0 bila belum ada fix GPS. */
+    gpsLat: string | null;
+    gpsLng: string | null;
+    gpsAlt: string | null;
+    simInfo: SimInfo | null;
+    simReadAt: string | null;
     model: string;
     // 'serial' untuk seri LEO — tidak ada jalur MQTT, jadi tidak ada pilihan
     // transport yang bisa ditawarkan ke operator.
     transport: 'mqtt' | 'serial';
+    // The model's firmware .bin for an update over the USB cable (Firmware tab).
+    serialFirmware?: SerialFirmware | null;
     // Jadwal Iridium terakhir yang dibaca dari alat (LEO). Sumber hidrasi card
     // setelah refresh — cache panel di frontend tidak bertahan selewat reload.
     leoSendConfig: LeoSendConfig | null;
@@ -968,6 +989,129 @@ function groupDiffItemsByDevice(items: SyncDiffItem[]): DiffGroup[] {
     }
 
     return groups;
+}
+
+/**
+ * Koordinat GPS dari GET INFO. Null bila logger belum punya fix: kosong, bukan
+ * angka, atau 0,0 (nilai yang dikirim firmware sebelum GPS mengunci).
+ */
+function gpsCoordinates(
+    lat: string | null | undefined,
+    lng: string | null | undefined,
+    alt: string | null | undefined,
+) {
+    if (lat == null || lng == null || lat === '' || lng === '') return null;
+    const la = Number(lat);
+    const lo = Number(lng);
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) return null;
+    if (la === 0 && lo === 0) return null;
+    const altitude =
+        alt != null && alt !== '' && Number.isFinite(Number(alt))
+            ? `${Number(alt)} m`
+            : null;
+
+    return {
+        text: `${la.toFixed(6)}, ${lo.toFixed(6)}`,
+        mapUrl: `https://www.google.com/maps?q=${la},${lo}`,
+        altitude,
+    };
+}
+
+/**
+ * Generasi jaringan dari field `rat` firmware (mis. "LTE" → "4G · LTE"). Nilai yang tidak
+ * dikenal ditampilkan apa adanya, bukan ditebak.
+ */
+function simNetworkType(rat: string | null | undefined): string | null {
+    if (!rat) return null;
+    const value = rat.trim().toUpperCase();
+    if (/^[2-5]G$/.test(value)) return value;
+    if (/(LTE|NB-?IOT|CAT-?M|EMTC)/.test(value)) return `4G · ${rat}`;
+    if (/(WCDMA|UMTS|HSDPA|HSUPA|HSPA|SCDMA)/.test(value)) return `3G · ${rat}`;
+    if (/(GSM|GPRS|EDGE)/.test(value)) return `2G · ${rat}`;
+    return rat;
+}
+
+/**
+ * Sinyal seluler apa adanya dari logger: RSSI (dBm) bila firmware mengirimnya, selain itu
+ * diturunkan dari CSQ dengan rumus standar (RSSI = -113 + 2×CSQ), lalu CSQ mentahnya
+ * ditampilkan di sebelahnya. CSQ 99 / di luar 0-31 berarti tidak diketahui; nilai itu
+ * tetap ditampilkan mentah.
+ */
+function simSignal(sim: SimInfo | null | undefined): string | null {
+    if (!sim) return null;
+    const csqKnown = sim.csq != null && sim.csq >= 0 && sim.csq <= 31;
+    const rssi = sim.rssi ?? (csqKnown ? -113 + 2 * (sim.csq as number) : null);
+    const csq = sim.csq != null ? `CSQ ${sim.csq}` : null;
+    if (rssi == null) return csq;
+    return csq ? `${rssi} dBm (${csq})` : `${rssi} dBm`;
+}
+
+/** Kode status registrasi jaringan (nilai standar +CREG: 0-5); teksnya ada di locale `sim_reg_N`. */
+const SIM_REGISTRATION_CODES = [0, 1, 2, 3, 4, 5];
+
+/**
+ * Isi kartu Network Configuration untuk logger seluler (BL11). Firmware mengosongkan IP,
+ * subnet, gateway, DNS, MAC dan DHCP di INFO untuk board ini, jadi yang ditampilkan adalah
+ * hasil SIM GET: APN, jenis & mode jaringan, sinyal, registrasi, dan status modem.
+ */
+function CellularNetworkRows({ logger }: { logger: LoggerDetail }) {
+    const { t } = useTranslation();
+    const sim = logger.simInfo;
+    const dash = '—';
+    const rows: { label: string; value: string }[] = [
+        {
+            label: t('loggerDetail.sim_apn'),
+            value: sim?.apn ?? dash,
+        },
+        {
+            label: t('loggerDetail.sim_network_type'),
+            value: simNetworkType(sim?.rat) ?? dash,
+        },
+        {
+            label: t('loggerDetail.sim_network_mode'),
+            value: sim?.netmode ?? dash,
+        },
+        {
+            label: t('loggerDetail.sim_signal'),
+            value: simSignal(sim) ?? dash,
+        },
+        {
+            label: t('loggerDetail.sim_registration'),
+            value:
+                sim?.net != null
+                    ? t(
+                          `loggerDetail.sim_reg_${
+                              SIM_REGISTRATION_CODES.includes(sim.net)
+                                  ? sim.net
+                                  : 4
+                          }`,
+                      )
+                    : dash,
+        },
+    ];
+
+    return (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <dt className="text-muted-foreground">
+                {t('loggerDetail.connection_type')}
+            </dt>
+            <dd className="font-medium uppercase">{logger.connectionType}</dd>
+            {rows.map((row) => (
+                <Fragment key={row.label}>
+                    <dt className="text-muted-foreground">{row.label}</dt>
+                    <dd className="font-medium">{row.value}</dd>
+                </Fragment>
+            ))}
+            {logger.ipAddress && (
+                <>
+                    <dt className="text-muted-foreground">
+                        {t('loggerDetail.ip_address')}
+                    </dt>
+                    <dd className="font-mono text-xs">{logger.ipAddress}</dd>
+                </>
+            )}
+        </dl>
+    );
 }
 
 function formatUptime(raw: string | number | null | undefined): string {
@@ -6352,23 +6496,6 @@ function PlatformIntegrationCard({
                         disabled={disabled}
                     />
                 ))}
-
-                {integrations.length === 0 && !disabled && (
-                    <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed py-8 text-center">
-                        <Globe className="size-8 text-muted-foreground/40" />
-                        <p className="text-sm text-muted-foreground">
-                            Belum ada platform tambahan.
-                        </p>
-                        <Button
-                            size="sm"
-                            variant="outline"
-                            className="mt-1 gap-1.5"
-                            onClick={() => setAddOpen(true)}
-                        >
-                            <Plus className="size-4" /> Tambah Platform
-                        </Button>
-                    </div>
-                )}
             </CardContent>
 
             <IntegrationFormModal
@@ -7584,42 +7711,51 @@ function InternalSensorsPanel({ logger }: { logger: LoggerDetail }) {
                         </p>
                     </div>
                 </div>
-                <div className="flex items-center gap-3 rounded-lg border p-4">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10">
-                        <Thermometer className="size-5 text-red-500" />
-                    </div>
-                    <div>
-                        <p className="text-xs text-muted-foreground">
-                            {t('loggerDetail.temperature')}
-                        </p>
-                        <p className="font-mono text-lg font-bold">
-                            {logger.temperature ? `${logger.temperature}` : '—'}
-                            {logger.temperature && (
-                                <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                    °C
-                                </span>
-                            )}
-                        </p>
-                    </div>
-                </div>
-                <div className="flex items-center gap-3 rounded-lg border p-4">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10">
-                        <Droplets className="size-5 text-blue-500" />
-                    </div>
-                    <div>
-                        <p className="text-xs text-muted-foreground">
-                            {t('loggerDetail.humidity')}
-                        </p>
-                        <p className="font-mono text-lg font-bold">
-                            {logger.humidity ? `${logger.humidity}` : '—'}
-                            {logger.humidity && (
-                                <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                    %
-                                </span>
-                            )}
-                        </p>
-                    </div>
-                </div>
+                {/* BL-1 has no temperature / humidity sensor. */}
+                {inferBoardVariant(logger) !== 'BL1' && (
+                    <>
+                        <div className="flex items-center gap-3 rounded-lg border p-4">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10">
+                                <Thermometer className="size-5 text-red-500" />
+                            </div>
+                            <div>
+                                <p className="text-xs text-muted-foreground">
+                                    {t('loggerDetail.temperature')}
+                                </p>
+                                <p className="font-mono text-lg font-bold">
+                                    {logger.temperature
+                                        ? `${logger.temperature}`
+                                        : '—'}
+                                    {logger.temperature && (
+                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                            °C
+                                        </span>
+                                    )}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-3 rounded-lg border p-4">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10">
+                                <Droplets className="size-5 text-blue-500" />
+                            </div>
+                            <div>
+                                <p className="text-xs text-muted-foreground">
+                                    {t('loggerDetail.humidity')}
+                                </p>
+                                <p className="font-mono text-lg font-bold">
+                                    {logger.humidity
+                                        ? `${logger.humidity}`
+                                        : '—'}
+                                    {logger.humidity && (
+                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                            %
+                                        </span>
+                                    )}
+                                </p>
+                            </div>
+                        </div>
+                    </>
+                )}
             </div>
             {logger.lastConnected && (
                 <p className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -8080,7 +8216,9 @@ export default function LoggerShow({
         connect: connectDongle,
         tryReconnect: tryReconnectDongle,
         disconnect: disconnectDongle,
+        sendCommand: sendDongleCommand,
         sendCommandUntil: sendDongleCommandUntil,
+        rawSession: dongleRawSession,
         subscribe: subscribeDongle,
     } = useLoggerSerial();
     const [dongleEnabled, setDongleEnabled] = useState(false);
@@ -8171,7 +8309,7 @@ export default function LoggerShow({
         });
     }, [dongleConnected, logger, subscribeDongle]);
 
-    const serialProtocolCommand = useCallback(
+    const runSerialProtocolCommand = useCallback(
         async (
             module: string,
             payload: ProtocolCommandPayload,
@@ -8210,6 +8348,24 @@ export default function LoggerShow({
             return serialProtocolResultFromMessage(upperModule, response);
         },
         [sendDongleCommandUntil],
+    );
+
+    // Satu perintah serial dalam penerbangan pada satu waktu. Banyak panel di tab Mode membaca
+    // perangkat bersamaan (peta data, sensor, Device Configuration); logger hanya punya satu UART,
+    // jadi perintah yang menumpuk membuat balasan terlewat dan semuanya timeout. Timeout tiap
+    // perintah baru dihitung setelah gilirannya tiba, bukan sejak antre.
+    const serialQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+    const serialProtocolCommand = useCallback(
+        (
+            module: string,
+            payload: ProtocolCommandPayload,
+        ): Promise<ProtocolCommandResult> => {
+            const run = () => runSerialProtocolCommand(module, payload);
+            const turn = serialQueueRef.current.then(run, run);
+            serialQueueRef.current = turn.catch(() => undefined);
+            return turn;
+        },
+        [runSerialProtocolCommand],
     );
 
     async function enableMqttTransport() {
@@ -8438,11 +8594,19 @@ export default function LoggerShow({
                                 <h1 className="text-xl font-bold">
                                     {logger.name}
                                 </h1>
+                                {/* Lewat kabel serial status cloud tidak diketahui, jadi jangan tampil
+                                    "online": logger bisa saja tidak terhubung ke internet. */}
                                 <Badge
                                     variant="outline"
-                                    className={`capitalize ${getStatusBadgeClass(logger.status)}`}
+                                    className={
+                                        dongleEnabled
+                                            ? 'border-sky-500/30 bg-sky-500/10 text-sky-500'
+                                            : `capitalize ${getStatusBadgeClass(logger.status)}`
+                                    }
                                 >
-                                    {logger.status}
+                                    {dongleEnabled
+                                        ? 'Connect Wired'
+                                        : logger.status}
                                 </Badge>
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
@@ -8848,6 +9012,50 @@ export default function LoggerShow({
                                         <dd className="font-mono text-xs">
                                             {logger.macAddress || '—'}
                                         </dd>
+                                        {/* BL-1 has no GPS, so no coordinates row. */}
+                                        {inferBoardVariant(logger) !==
+                                            'BL1' && (
+                                            <>
+                                                <dt className="text-muted-foreground">
+                                                    {t(
+                                                        'loggerDetail.gps_coordinates',
+                                                    )}
+                                                </dt>
+                                                <dd className="font-mono text-xs">
+                                                    {(() => {
+                                                        const gps =
+                                                            gpsCoordinates(
+                                                                logger.gpsLat,
+                                                                logger.gpsLng,
+                                                                logger.gpsAlt,
+                                                            );
+                                                        if (!gps) return '—';
+                                                        return (
+                                                            <>
+                                                                <a
+                                                                    href={
+                                                                        gps.mapUrl
+                                                                    }
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="hover:underline"
+                                                                    title="Google Maps"
+                                                                >
+                                                                    {gps.text}
+                                                                </a>
+                                                                {gps.altitude && (
+                                                                    <span className="ml-2 text-muted-foreground">
+                                                                        {
+                                                                            gps.altitude
+                                                                        }
+                                                                    </span>
+                                                                )}
+                                                            </>
+                                                        );
+                                                    })()}
+                                                </dd>
+                                            </>
+                                        )}
                                         <dt className="text-muted-foreground">
                                             {t('loggerDetail.last_seen')}
                                         </dt>
@@ -8865,54 +9073,60 @@ export default function LoggerShow({
                                     </CardTitle>
                                 </CardHeader>
                                 <CardContent>
-                                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.connection_type')}
-                                        </dt>
-                                        <dd className="font-medium uppercase">
-                                            {logger.connectionType}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.ip_address')}
-                                        </dt>
-                                        <dd className="font-mono text-xs">
-                                            {logger.ipAddress || '—'}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.subnet_mask')}
-                                        </dt>
-                                        <dd className="font-mono text-xs">
-                                            {logger.subnet || '—'}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.gateway')}
-                                        </dt>
-                                        <dd className="font-mono text-xs">
-                                            {logger.gateway || '—'}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.dns_server')}
-                                        </dt>
-                                        <dd className="font-mono text-xs">
-                                            {logger.dns || '—'}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            {t('loggerDetail.mac_address')}
-                                        </dt>
-                                        <dd className="font-mono text-xs">
-                                            {logger.macAddress || '—'}
-                                        </dd>
-                                        <dt className="text-muted-foreground">
-                                            DHCP
-                                        </dt>
-                                        <dd className="font-medium">
-                                            {logger.dhcpMode !== null
-                                                ? logger.dhcpMode
-                                                    ? 'Enabled'
-                                                    : 'Disabled'
-                                                : '—'}
-                                        </dd>
-                                    </dl>
+                                    {logger.connectionType === 'cellular' ? (
+                                        <CellularNetworkRows logger={logger} />
+                                    ) : (
+                                        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                                            <dt className="text-muted-foreground">
+                                                {t(
+                                                    'loggerDetail.connection_type',
+                                                )}
+                                            </dt>
+                                            <dd className="font-medium uppercase">
+                                                {logger.connectionType}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                {t('loggerDetail.ip_address')}
+                                            </dt>
+                                            <dd className="font-mono text-xs">
+                                                {logger.ipAddress || '—'}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                {t('loggerDetail.subnet_mask')}
+                                            </dt>
+                                            <dd className="font-mono text-xs">
+                                                {logger.subnet || '—'}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                {t('loggerDetail.gateway')}
+                                            </dt>
+                                            <dd className="font-mono text-xs">
+                                                {logger.gateway || '—'}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                {t('loggerDetail.dns_server')}
+                                            </dt>
+                                            <dd className="font-mono text-xs">
+                                                {logger.dns || '—'}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                {t('loggerDetail.mac_address')}
+                                            </dt>
+                                            <dd className="font-mono text-xs">
+                                                {logger.macAddress || '—'}
+                                            </dd>
+                                            <dt className="text-muted-foreground">
+                                                DHCP
+                                            </dt>
+                                            <dd className="font-medium">
+                                                {logger.dhcpMode !== null
+                                                    ? logger.dhcpMode
+                                                        ? 'Enabled'
+                                                        : 'Disabled'
+                                                    : '—'}
+                                            </dd>
+                                        </dl>
+                                    )}
                                 </CardContent>
                             </Card>
                         </div>
@@ -9103,6 +9317,21 @@ export default function LoggerShow({
                                                 }
                                                 embedded
                                             />
+                                            {!readOnly && dongleEnabled && (
+                                                <SerialFirmwareUpdate
+                                                    firmware={
+                                                        logger.serialFirmware ??
+                                                        null
+                                                    }
+                                                    connected={dongleConnected}
+                                                    sendCommand={
+                                                        sendDongleCommand
+                                                    }
+                                                    rawSession={
+                                                        dongleRawSession
+                                                    }
+                                                />
+                                            )}
                                         </TabsContent>
                                     </Tabs>
                                 </CardContent>
@@ -9182,48 +9411,56 @@ export default function LoggerShow({
                                                 </p>
                                             </div>
                                         </div>
-                                        <div className="flex items-center gap-3 rounded-lg border p-4">
-                                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10">
-                                                <Thermometer className="size-5 text-red-500" />
-                                            </div>
-                                            <div>
-                                                <p className="text-xs text-muted-foreground">
-                                                    {t(
-                                                        'loggerDetail.temperature',
-                                                    )}
-                                                </p>
-                                                <p className="font-mono text-lg font-bold">
-                                                    {logger.temperature
-                                                        ? `${logger.temperature}`
-                                                        : '—'}
-                                                    {logger.temperature && (
-                                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                                            °C
-                                                        </span>
-                                                    )}
-                                                </p>
-                                            </div>
-                                        </div>
-                                        <div className="flex items-center gap-3 rounded-lg border p-4">
-                                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10">
-                                                <Droplets className="size-5 text-blue-500" />
-                                            </div>
-                                            <div>
-                                                <p className="text-xs text-muted-foreground">
-                                                    {t('loggerDetail.humidity')}
-                                                </p>
-                                                <p className="font-mono text-lg font-bold">
-                                                    {logger.humidity
-                                                        ? `${logger.humidity}`
-                                                        : '—'}
-                                                    {logger.humidity && (
-                                                        <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                                            %
-                                                        </span>
-                                                    )}
-                                                </p>
-                                            </div>
-                                        </div>
+                                        {/* BL-1 has no temperature / humidity sensor. */}
+                                        {inferBoardVariant(logger) !==
+                                            'BL1' && (
+                                            <>
+                                                <div className="flex items-center gap-3 rounded-lg border p-4">
+                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10">
+                                                        <Thermometer className="size-5 text-red-500" />
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {t(
+                                                                'loggerDetail.temperature',
+                                                            )}
+                                                        </p>
+                                                        <p className="font-mono text-lg font-bold">
+                                                            {logger.temperature
+                                                                ? `${logger.temperature}`
+                                                                : '—'}
+                                                            {logger.temperature && (
+                                                                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                                                    °C
+                                                                </span>
+                                                            )}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-3 rounded-lg border p-4">
+                                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10">
+                                                        <Droplets className="size-5 text-blue-500" />
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-xs text-muted-foreground">
+                                                            {t(
+                                                                'loggerDetail.humidity',
+                                                            )}
+                                                        </p>
+                                                        <p className="font-mono text-lg font-bold">
+                                                            {logger.humidity
+                                                                ? `${logger.humidity}`
+                                                                : '—'}
+                                                            {logger.humidity && (
+                                                                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                                                    %
+                                                                </span>
+                                                            )}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </>
+                                        )}
                                     </div>
                                     {logger.lastConnected && (
                                         <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground">
@@ -9331,7 +9568,22 @@ export default function LoggerShow({
 
                     {/* ==================== MODE (operating profile + mode-specific calibration + modules) ==================== */}
                     <TabsContent value="mode" className="mt-6 space-y-4">
-                        <div className="grid gap-4 lg:grid-cols-2">
+                        <div
+                            className={`grid gap-4 ${
+                                // Kartu kalibrasi tidak dirender bila mode aktif tidak punya
+                                // field kalibrasi; kartu mode lalu memakai lebar penuh.
+                                logger.availableModes.find(
+                                    (m) => m.slug === logger.loggerMode,
+                                )?.hasCalibration &&
+                                (
+                                    logger.availableModes.find(
+                                        (m) => m.slug === logger.loggerMode,
+                                    )?.calibrationFields ?? []
+                                ).length > 0
+                                    ? 'lg:grid-cols-2'
+                                    : ''
+                            }`}
+                        >
                             <SetModeCard
                                 logger={logger}
                                 disabled={readOnly}
@@ -9354,74 +9606,90 @@ export default function LoggerShow({
                                 }
                             />
                         </div>
-                        <Card>
-                            <CardHeader>
-                                <div className="flex items-start justify-between gap-3">
-                                    <div>
-                                        <CardTitle className="flex items-center gap-2">
-                                            <Cpu className="size-5" /> Module
-                                        </CardTitle>
+                        {/* BL-1 has no Module card (no Digital Output / EWS / GCM). */}
+                        {inferBoardVariant(logger) !== 'BL1' && (
+                            <Card>
+                                <CardHeader>
+                                    <div className="flex items-start justify-between gap-3">
+                                        <div>
+                                            <CardTitle className="flex items-center gap-2">
+                                                <Cpu className="size-5" />{' '}
+                                                Module
+                                            </CardTitle>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="gap-1.5"
+                                            disabled={
+                                                readOnly ||
+                                                !logger.deviceIdentifier ||
+                                                (!dongleEnabled &&
+                                                    logger.status === 'offline')
+                                            }
+                                            onClick={() =>
+                                                modulePanelRef.current?.sync()
+                                            }
+                                        >
+                                            <RefreshCw className="size-4" />{' '}
+                                            Sync
+                                        </Button>
                                     </div>
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        className="gap-1.5"
-                                        disabled={
-                                            readOnly ||
-                                            !logger.deviceIdentifier ||
-                                            (!dongleEnabled &&
-                                                logger.status === 'offline')
+                                </CardHeader>
+                                <CardContent>
+                                    <ProtocolPanel
+                                        ref={modulePanelRef}
+                                        logger={protocolLogger}
+                                        tabs={
+                                            inferBoardVariant(logger) === 'BL11'
+                                                ? ['logicout']
+                                                : MODULE_PROTOCOL_TABS
                                         }
-                                        onClick={() =>
-                                            modulePanelRef.current?.sync()
+                                        extraTabs={
+                                            // BL11 (cellular): Module hanya berisi Digital Output.
+                                            inferBoardVariant(logger) === 'BL11'
+                                                ? []
+                                                : [
+                                                      {
+                                                          value: 'security-cam',
+                                                          label: 'Security Cam',
+                                                          content: (
+                                                              <SecurityCamCard
+                                                                  loggerId={
+                                                                      logger.id
+                                                                  }
+                                                              />
+                                                          ),
+                                                      },
+                                                      ...(logger.remoteDevice
+                                                          ? [
+                                                                {
+                                                                    value: 'module-ai',
+                                                                    label: 'Modul AI',
+                                                                    content: (
+                                                                        <ModuleAiCard
+                                                                            device={
+                                                                                logger.remoteDevice
+                                                                            }
+                                                                        />
+                                                                    ),
+                                                                },
+                                                            ]
+                                                          : []),
+                                                  ]
                                         }
-                                    >
-                                        <RefreshCw className="size-4" /> Sync
-                                    </Button>
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <ProtocolPanel
-                                    ref={modulePanelRef}
-                                    logger={protocolLogger}
-                                    tabs={MODULE_PROTOCOL_TABS}
-                                    extraTabs={[
-                                        {
-                                            value: 'security-cam',
-                                            label: 'Security Cam',
-                                            content: (
-                                                <SecurityCamCard
-                                                    loggerId={logger.id}
-                                                />
-                                            ),
-                                        },
-                                        ...(logger.remoteDevice
-                                            ? [
-                                                  {
-                                                      value: 'module-ai',
-                                                      label: 'Modul AI',
-                                                      content: (
-                                                          <ModuleAiCard
-                                                              device={
-                                                                  logger.remoteDevice
-                                                              }
-                                                          />
-                                                      ),
-                                                  },
-                                              ]
-                                            : []),
-                                    ]}
-                                    manualSync
-                                    readOnly={readOnly}
-                                    transportMode={transportMode}
-                                    commandTransport={
-                                        dongleEnabled
-                                            ? serialProtocolCommand
-                                            : undefined
-                                    }
-                                />
-                            </CardContent>
-                        </Card>
+                                        manualSync
+                                        readOnly={readOnly}
+                                        transportMode={transportMode}
+                                        commandTransport={
+                                            dongleEnabled
+                                                ? serialProtocolCommand
+                                                : undefined
+                                        }
+                                    />
+                                </CardContent>
+                            </Card>
+                        )}
 
                         {/* Device Configuration — I/O peripherals (Power Output, Sensor Door, Alert,
                             Modbus TCP) plus NET (Ethernet, hidden on BL11) / SIM (BL11) + RTC. */}

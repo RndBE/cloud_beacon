@@ -7,17 +7,18 @@ use App\Models\ResearchFirmware;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Inertia\Inertia;
-use Inertia\Response;
 
 /**
- * Firmware riset — halaman terpisah dari katalog model (production).
+ * Firmware riset dan firmware rescue — dikelola dari kartu tiap model di halaman
+ * Models (`production/models`); tidak ada halaman tersendiri.
  *
- * Halaman model (`production/models`) memegang SATU slot firmware per model:
- * rilis yang dipakai semua unit lapangan. Halaman ini memegang build percobaan
- * R&D: banyak build hidup berdampingan, satu ditandai aktif.
+ * Kartu model memegang SATU slot firmware per model: "Firmware Rilis", yang
+ * dipakai semua unit lapangan. Build percobaan R&D ("Firmware Riset") dan image
+ * jaring pengaman ("Firmware Rescue") hidup berdampingan di bawahnya: banyak
+ * build per model, satu build riset ditandai aktif. Datanya hanya dikirim ke
+ * halaman Models untuk pengguna yang berhak (lihat `payload()`).
  *
- * Halaman ini TIDAK memasang firmware ke logger. Tugasnya berhenti di
+ * Controller ini TIDAK memasang firmware ke logger. Tugasnya berhenti di
  * menerbitkan file .bin di folder yang device unduh, lalu menampilkan versi
  * dan nama filenya; tim R&D yang mengirim sendiri perintah OTA lewat MQTT
  * ke unit uji. Karena itu tidak ada pemindahan kanal per logger di sini.
@@ -37,40 +38,34 @@ class ResearchFirmwareController extends Controller
     /** Folder yang device unduh — sama dengan production, bukan pilihan kita. */
     private const FIRMWARE_DIR = 'firmware/models';
 
-    public function index(): Response
+    /**
+     * Data firmware riset satu model untuk kartu di halaman Models. Hanya
+     * dipanggil untuk pengguna yang punya `production.firmware-research`;
+     * model harus sudah memuat relasi `researchFirmwares` (+ `uploader`).
+     */
+    public static function payload(DeviceModel $model): array
     {
-        $models = DeviceModel::with([
-            'researchFirmwares' => fn ($query) => $query
-                ->with('uploader:id,name')
-                ->orderByDesc('created_at'),
-        ])
-            ->orderBy('name')
-            ->get()
-            ->map(fn (DeviceModel $model) => [
-                'id'                => $model->id,
-                'name'              => $model->name,
-                'productionVersion' => $model->firmware_version,
-                'versionPrefix'     => $this->versionPrefix($model, ResearchFirmware::KIND_RISET),
-                'rescuePrefix'      => $this->versionPrefix($model, ResearchFirmware::KIND_RESCUE),
-                'builds'            => $model->researchFirmwares->map(fn (ResearchFirmware $build) => [
-                    'id'           => $build->id,
-                    'version'      => $build->version,
-                    'kind'         => $build->kind,
-                    'sha256'       => $build->sha256,
-                    'knownGood'    => $build->known_good,
-                    'fileName'     => $build->file_name,
-                    'fileSize'     => $build->file_size,
-                    'fileUrl'      => asset($build->file_path),
-                    'notes'        => $build->notes,
-                    'isActive'     => $build->is_active,
-                    'uploaderName' => $build->uploader?->name,
-                    'createdAt'    => $build->created_at?->format('Y-m-d H:i'),
-                ])->values(),
-            ]);
+        $controller = new self();
 
-        return Inertia::render('production/research-firmware', [
-            'models' => $models,
-        ]);
+        return [
+            'supportsRescue' => (bool) $model->supports_rescue,
+            'versionPrefix' => $controller->versionPrefix($model, ResearchFirmware::KIND_RISET),
+            'rescuePrefix'  => $controller->versionPrefix($model, ResearchFirmware::KIND_RESCUE),
+            'builds'        => $model->researchFirmwares->map(fn (ResearchFirmware $build) => [
+                'id'           => $build->id,
+                'version'      => $build->version,
+                'kind'         => $build->kind,
+                'sha256'       => $build->sha256,
+                'knownGood'    => $build->known_good,
+                'fileName'     => $build->file_name,
+                'fileSize'     => $build->file_size,
+                'fileUrl'      => asset($build->file_path),
+                'notes'        => $build->notes,
+                'isActive'     => $build->is_active,
+                'uploaderName' => $build->uploader?->name,
+                'createdAt'    => $build->created_at?->format('Y-m-d H:i'),
+            ])->values(),
+        ];
     }
 
     public function store(Request $request): RedirectResponse
@@ -90,6 +85,12 @@ class ResearchFirmwareController extends Controller
         $version = $validated['version'];
         $file    = $request->file('firmware_file');
         $kind    = $validated['kind'] ?? ResearchFirmware::KIND_RISET;
+
+        if ($kind === ResearchFirmware::KIND_RESCUE && ! $model->supports_rescue) {
+            return back()->withInput()->withErrors([
+                'kind' => "Model {$model->name} tidak memiliki Firmware Rescue.",
+            ]);
+        }
 
         if (strtolower($file->getClientOriginalExtension()) !== 'bin') {
             return back()->withInput()->withErrors([
@@ -156,8 +157,8 @@ class ResearchFirmwareController extends Controller
             'uploaded_by'     => auth()->id(),
         ]);
 
-        return redirect()->route('production.research-firmware.index')
-            ->with('success', ($kind === ResearchFirmware::KIND_RESCUE ? 'Build rescue ' : 'Build riset ') . "{$version} diunggah.");
+        return redirect()->route('production.models.index')
+            ->with('success', ($kind === ResearchFirmware::KIND_RESCUE ? 'Firmware rescue ' : 'Firmware riset ') . "{$version} diunggah.");
     }
 
     /** Jadikan satu build sebagai build riset aktif untuk modelnya. */
