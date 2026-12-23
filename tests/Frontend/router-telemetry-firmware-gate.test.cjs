@@ -78,15 +78,15 @@ test('older or unknown firmware does not', () => {
 test('both cards and their sync reads sit behind the gate', () => {
     assert.match(
         protocolSource,
-        /if \(routerTelemetrySupported\) \{\s+steps\.push\(\{\s+\/\/ SENT_60S GET/,
+        /if \(telemetrySupported\) \{\s+steps\.push\(\{\s+\/\/ SENT_60S GET/,
     );
     assert.match(
         protocolSource,
-        /\{routerTelemetrySupported && \(\s+<CommandCard title="Telemetry"/,
+        /\{telemetrySupported && \(\s+<CommandCard title="Telemetry"/,
     );
     assert.match(
         protocolSource,
-        /\{routerTelemetrySupported && \(\s+<CommandCard\s+title="Router"/,
+        /\{routerSupported && \(\s+<CommandCard\s+title="Router"/,
     );
 });
 

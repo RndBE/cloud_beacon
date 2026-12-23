@@ -332,7 +332,7 @@ class LoggerController extends Controller
                     'label'             => $m->label,
                     'group'             => $m->group,
                     'hasCalibration'    => $m->has_calibration,
-                    'calibrationFields' => $m->calibration_fields,
+                    'calibrationFields' => $m->resolvedCalibrationFields(),
                     'description'       => $m->description,
                 ]),
             'projectId'   => $logger->project_id,

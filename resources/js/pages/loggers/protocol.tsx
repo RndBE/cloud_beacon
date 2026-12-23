@@ -203,6 +203,8 @@ type IoSnapshot = {
     rtc: { date: string; time: string; timezone: string };
     // SENT_60S / SENT_1S enable flags ('1' | '0', '' = never read).
     telemetry: { s60: string; s1: string };
+    // BL-1 only; absent in snapshots cached before Starlink existed.
+    starlink?: StarlinkConfig;
     router: RouterConfig;
     // false = the panel has never pulled this device's config. The manual-sync Device
     // Configuration card stays locked (fields hidden) until a sync lands at least one reply,
@@ -297,6 +299,69 @@ const ALL_PROTOCOL_TABS: ProtocolTabKey[] = [
 //   powerOnly  → POWER + POWER_CAL                                (System tab)
 //   ftpOnly    → FTP System Logs                                  (Logs tab)
 //   mapOnly    → Data Map (MAP_DATA)                              (Sensors tab)
+// Starlink dish data a BL-1 can read (STARLINK command, firmware 2.2.6+). Each is switched on or off
+// on its own; `key` is the field name both in SET and in the GET reply ("nama":[status,nilai]).
+const STARLINK_ITEMS = [
+    { key: 'latensi', label: 'Latensi', unit: 'ms' },
+    { key: 'sinyal', label: 'Sinyal', unit: '%' },
+    { key: 'uptime', label: 'Uptime', unit: 's' },
+    { key: 'daya', label: 'Daya', unit: 'W' },
+    { key: 'unggah', label: 'Unggah', unit: 'Mbps' },
+    { key: 'unduh', label: 'Unduh', unit: 'Mbps' },
+    { key: 'azimut', label: 'Azimut', unit: '°' },
+    { key: 'azimut_saran', label: 'Azimut saran', unit: '°' },
+    { key: 'elevasi', label: 'Elevasi', unit: '°' },
+    { key: 'elevasi_saran', label: 'Elevasi saran', unit: '°' },
+    { key: 'kemiringan', label: 'Kemiringan', unit: '°' },
+    { key: 'akurasi_arah', label: 'Akurasi arah', unit: '°' },
+    { key: 'gps_valid', label: 'GPS valid', unit: '' },
+    { key: 'gps_satelit', label: 'Satelit GPS', unit: '' },
+    { key: 'status_akun', label: 'Status akun', unit: '' },
+] as const;
+
+// status_akun codes (COMMAND_BL1.md §3); others are in SPESIFIKASI_BL1.md and shown as the number.
+const STARLINK_ACCOUNT_STATUS: Record<number, string> = {
+    1: 'Normal',
+    2: 'Tidak ada akun aktif',
+    7: 'Kuota habis',
+    12: 'Akun dinonaktifkan',
+};
+
+type StarlinkConfig = {
+    // '1' | '0', '' = never read from the device.
+    enable: string;
+    // key → '1' | '0' | ''
+    items: Record<string, string>;
+    // key → last value read (null: off, or the dish did not answer)
+    values: Record<string, number | null>;
+};
+
+function starlinkConfig(flag: '' | '0'): StarlinkConfig {
+    return {
+        enable: flag,
+        items: Object.fromEntries(STARLINK_ITEMS.map((i) => [i.key, flag])),
+        values: {},
+    };
+}
+
+// STARLINK GET → {"STARLINK":{"enable":1,"latensi":[1,29.5],"azimut":[0,null],...}}.
+function parseStarlinkGet(data: unknown): StarlinkConfig | null {
+    const inner = (data as { STARLINK?: Record<string, unknown> } | undefined)
+        ?.STARLINK;
+    if (!inner || inner.enable === undefined) return null;
+
+    const next = starlinkConfig('0');
+    next.enable = Number(inner.enable) === 1 ? '1' : '0';
+    for (const { key } of STARLINK_ITEMS) {
+        const entry = inner[key];
+        if (Array.isArray(entry)) {
+            next.items[key] = Number(entry[0]) === 1 ? '1' : '0';
+            next.values[key] = typeof entry[1] === 'number' ? entry[1] : null;
+        }
+    }
+    return next;
+}
+
 export const MODULE_PROTOCOL_TABS: ProtocolTabKey[] = [
     'ews',
     'gcm',
@@ -1430,6 +1495,10 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
         const [telemetry, setTelemetry] = useState(
             ioSnapshot?.telemetry ??
                 blank({ s60: '1', s1: '0' }, { s60: '', s1: '' }),
+        );
+        // STARLINK (BL-1): enable + which dish readings are collected, plus the last values read.
+        const [starlink, setStarlink] = useState<StarlinkConfig>(
+            ioSnapshot?.starlink ?? starlinkConfig(startBlank ? '' : '0'),
         );
         // ROUTER: cellular router polled over RS485 Modbus RTU for signal quality.
         const [router, setRouter] = useState<RouterConfig>(
@@ -2757,6 +2826,26 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                 });
             }
 
+            if (isBl1Board) {
+                steps.push({
+                    // STARLINK GET → enable + "nama":[status,nilai] for every dish reading.
+                    label: 'Starlink',
+                    description: 'Membaca pengaturan & data Starlink…',
+                    icon: Satellite,
+                    run: async () => {
+                        const r = await gcmGet('STARLINK', {
+                            STARLINK: { cmd: 'GET' },
+                        });
+                        if (!r.success)
+                            throw new Error(
+                                r.message ?? 'STARLINK read failed.',
+                            );
+                        const parsed = parseStarlinkGet(r.data);
+                        if (parsed) setStarlink(parsed);
+                    },
+                });
+            }
+
             if (routerSupported) {
                 steps.push({
                     // ROUTER GET → config (slave/function/baudrate/format/pct_range/p) + live values.
@@ -2845,7 +2934,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                 {
                     label: 'Sistem',
                     icon: Clock,
-                    members: ['Telemetry', 'Router', 'RTC'],
+                    members: ['Telemetry', 'Starlink', 'Router', 'RTC'],
                 },
             ];
             const failedReads: string[] = [];
@@ -3141,6 +3230,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                 leoTimes,
                 rtc,
                 telemetry,
+                starlink,
                 router,
                 synced: ioSynced,
             } satisfies IoSnapshot);
@@ -3160,6 +3250,7 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
             leoTimes,
             rtc,
             telemetry,
+            starlink,
             router,
         ]);
 
@@ -4814,6 +4905,42 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                           },
                 );
             });
+        // STARLINK SET → {"STARLINK":{"status":"OK"}}. One request carries the master switch and
+        // every reading's 1/0; a reading left unread ('') is not sent, so it stays as it is.
+        const sendStarlink = () => {
+            const items = Object.fromEntries(
+                STARLINK_ITEMS.filter(
+                    ({ key }) => starlink.items[key] !== '',
+                ).map(({ key }) => [key, numberValue(starlink.items[key])]),
+            );
+            void send(
+                'STARLINK',
+                {
+                    STARLINK: {
+                        cmd: 'SET',
+                        enable: numberValue(starlink.enable),
+                        ...items,
+                    },
+                },
+                'STARLINK',
+            ).then((result) => {
+                if (!result) return;
+                pushToast(
+                    result.success
+                        ? {
+                              title: 'Pengaturan Starlink tersimpan',
+                              description:
+                                  'Data yang baru aktif mengisi slot kosong pertama; cek Data Map.',
+                              variant: 'success',
+                          }
+                        : {
+                              title: 'Starlink gagal disimpan',
+                              description: result.message,
+                              variant: 'error',
+                          },
+                );
+            });
+        };
         // ROUTER SET → {"ROUTER SET":"OK"}. Disable sends only enable:0 (see router-config.ts).
         const sendRouter = () => {
             const built = buildRouterSet(router);
@@ -5483,6 +5610,107 @@ export const ProtocolPanel = forwardRef<ProtocolPanelHandle, ProtocolPageProps>(
                                     )}
                                 </div>
                             ))}
+                        </div>
+                    </CommandCard>
+                )}
+
+                {/* STARLINK (BL-1) — dish readings the logger collects over its own link. */}
+                {isBl1Board && (
+                    <CommandCard
+                        title="Starlink"
+                        icon={Satellite}
+                        className="lg:col-span-3"
+                    >
+                        <div className="grid gap-4">
+                            <div className="flex items-end gap-2">
+                                <div className="max-w-xs flex-1">
+                                    <Field label="Enable">
+                                        <select
+                                            className={`${selectClass} w-full`}
+                                            value={starlink.enable}
+                                            onChange={(event) =>
+                                                setStarlink({
+                                                    ...starlink,
+                                                    enable: event.target.value,
+                                                })
+                                            }
+                                        >
+                                            {unreadOption(starlink.enable)}
+                                            <option value="1">Enable</option>
+                                            <option value="0">Disable</option>
+                                        </select>
+                                    </Field>
+                                </div>
+                                {actionButton(
+                                    'SET',
+                                    'STARLINK',
+                                    sendStarlink,
+                                    'outline',
+                                    undefined,
+                                    starlink.enable === '',
+                                )}
+                            </div>
+                            <div>
+                                <p className="mb-1.5 text-xs font-medium">
+                                    Data yang diambil
+                                </p>
+                                <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
+                                    {STARLINK_ITEMS.map(
+                                        ({ key, label, unit }) => {
+                                            const value = starlink.values[key];
+                                            return (
+                                                <label
+                                                    key={key}
+                                                    className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent"
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={
+                                                            starlink.items[
+                                                                key
+                                                            ] === '1'
+                                                        }
+                                                        onChange={(event) =>
+                                                            setStarlink({
+                                                                ...starlink,
+                                                                items: {
+                                                                    ...starlink.items,
+                                                                    [key]: event
+                                                                        .target
+                                                                        .checked
+                                                                        ? '1'
+                                                                        : '0',
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="flex-1">
+                                                        {label}
+                                                    </span>
+                                                    <span className="font-mono text-muted-foreground">
+                                                        {value === undefined ||
+                                                        value === null
+                                                            ? '—'
+                                                            : key ===
+                                                                'status_akun'
+                                                              ? (STARLINK_ACCOUNT_STATUS[
+                                                                    value
+                                                                ] ??
+                                                                `Kode ${value}`)
+                                                              : `${value}${unit ? ` ${unit}` : ''}`}
+                                                    </span>
+                                                </label>
+                                            );
+                                        },
+                                    )}
+                                </div>
+                                <p className="mt-2 text-[11px] text-muted-foreground">
+                                    Nilai diperbarui sekali per menit. Data yang
+                                    dimatikan hilang dari daftar sensor dan Data
+                                    Map; data yang baru dinyalakan mengisi slot
+                                    kosong pertama.
+                                </p>
+                            </div>
                         </div>
                     </CommandCard>
                 )}

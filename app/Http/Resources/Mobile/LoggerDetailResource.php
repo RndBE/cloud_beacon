@@ -70,7 +70,7 @@ class LoggerDetailResource extends JsonResource
                     'label' => $mode->label,
                     'group' => $mode->group,
                     'hasCalibration' => $mode->has_calibration,
-                    'calibrationFields' => $mode->calibration_fields,
+                    'calibrationFields' => $mode->resolvedCalibrationFields(),
                     'description' => $mode->description,
                 ]),
             'sensors' => SensorResource::collection($this->whenLoaded('externalSensors'))->resolve($request),

@@ -1852,6 +1852,18 @@ class MqttService
                         return;
                     }
 
+                    // HTTP_PUSH TES answers twice: {"status":"SENDING"} at once, the outcome later.
+                    // The first frame is only an acknowledgement, so keep waiting for the second.
+                    if ($module === 'HTTP_PUSH'
+                        && is_array($data['HTTP_PUSH'] ?? null)
+                        && strtoupper((string) ($data['HTTP_PUSH']['status'] ?? '')) === 'SENDING') {
+                        if ($onProgress !== null) {
+                            $onProgress($data);
+                        }
+
+                        return;
+                    }
+
                     foreach ($data as $key => $value) {
                         if (in_array((string) $key, $ignoredKeys, true)) {
                             continue; // spontaneous push, not this command's reply
