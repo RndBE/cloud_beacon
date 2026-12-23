@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ModeProfile;
+use App\Models\ModeSensor;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -19,7 +20,19 @@ class ModeProfileAdminController extends Controller
 {
     public function index(): Response
     {
-        $profiles = ModeProfile::orderBy('label')->get()->map(function (ModeProfile $profile) {
+        $all = ModeProfile::orderBy('label')->get();
+
+        // sensor key → modes that use it, built once so the library list does not re-walk every profile.
+        $usedBy = [];
+        foreach ($all as $profile) {
+            foreach ($profile->definition['roles'] ?? [] as $role) {
+                foreach ($role['sensors'] ?? [] as $key) {
+                    $usedBy[$key][] = $profile->mode;
+                }
+            }
+        }
+
+        $profiles = $all->map(function (ModeProfile $profile) {
             $definition = $profile->definition ?? [];
             $roles = $definition['roles'] ?? [];
 
@@ -32,21 +45,30 @@ class ModeProfileAdminController extends Controller
                 'disabledReason' => $definition['disabled_reason'] ?? null,
                 'roleCount' => count($roles),
                 // Counted here rather than in the page so the list does not have to walk the tree.
-                'templateCount' => collect($roles)->sum(fn ($role) => count($role['templates'] ?? [])),
+                'templateCount' => collect($roles)->sum(fn ($role) => count($role['sensors'] ?? $role['templates'] ?? [])),
                 'defaultMapping' => $definition['default_mapping'] ?? [],
                 'roles' => $roles,
                 'updatedAt' => $profile->updated_at?->format('Y-m-d H:i'),
             ];
         });
 
+        $sensors = ModeSensor::orderBy('name')->get()->map(fn (ModeSensor $sensor) => [
+            'key' => $sensor->key,
+            'name' => $sensor->name,
+            'template' => $sensor->definition,
+            'usedBy' => array_values(array_unique($usedBy[$sensor->key] ?? [])),
+        ]);
+
         return Inertia::render('production/mode-profiles', [
             'profiles' => $profiles,
+            'sensors' => $sensors,
         ]);
     }
 
     public function store(Request $request): RedirectResponse
     {
         $validated = $this->validateProfile($request);
+        $this->assertUniqueTemplateIds($validated);
 
         ModeProfile::create($this->toRow($validated));
 
@@ -58,6 +80,7 @@ class ModeProfileAdminController extends Controller
     {
         $profile = ModeProfile::findOrFail($id);
         $validated = $this->validateProfile($request, $profile->id);
+        $this->assertUniqueTemplateIds($validated);
 
         $profile->update($this->toRow($validated, $profile));
 
@@ -102,49 +125,85 @@ class ModeProfileAdminController extends Controller
             'roles.*.mapping' => ['sometimes', 'array', 'max:32'],
             'roles.*.mapping.*' => ['required', 'string', 'max:100'],
 
-            'roles.*.templates' => ['present', 'array', 'max:16'],
-            'roles.*.templates.*.id' => ['required', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
-            'roles.*.templates.*.name' => ['required', 'string', 'max:255'],
-            'roles.*.templates.*.description' => ['nullable', 'string', 'max:1000'],
-            'roles.*.templates.*.enabled' => ['required', 'boolean'],
-            'roles.*.templates.*.disabled_reason' => ['nullable', 'string', 'max:255'],
-            // RS485 only, and not as a placeholder: ModeProfilePreviewService rejects anything else
-            // outright ("MVP mode profile hanya mendukung template RS485"), and
-            // ModeProfileApplyService implements syncRs485Slave() and nothing more. Accepting a wider
-            // set here would let an operator save a template that the wizard then refuses to apply.
-            // Widen this only together with those two services.
-            'roles.*.templates.*.connection_type' => ['required', Rule::in(['rs485'])],
+            // Sensors come from the shared library (ModeSensor); a role only lists their keys.
+            'roles.*.sensors' => ['present', 'array', 'max:16'],
+            'roles.*.sensors.*' => ['required', 'string', 'distinct', Rule::exists('mode_sensors', 'key')],
+        ]);
+    }
 
-            'roles.*.templates.*.device' => ['present', 'array'],
-            'roles.*.templates.*.device.device_name' => ['nullable', 'string', 'max:255'],
-            'roles.*.templates.*.device.function_code' => ['nullable', 'integer', 'min:1', 'max:4'],
-            'roles.*.templates.*.device.register_address' => ['nullable', 'integer', 'min:0', 'max:65535'],
-            'roles.*.templates.*.device.baudrate' => ['nullable', 'integer', Rule::in([1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200])],
-            'roles.*.templates.*.device.serial_format' => ['nullable', 'string', 'max:8'],
+
+    /**
+     * Rules for one sensor template, with every field under $prefix ('' for a library sensor).
+     *
+     * RS485 only, and not as a placeholder: ModeProfilePreviewService rejects anything else
+     * outright ("MVP mode profile hanya mendukung template RS485"), and ModeProfileApplyService
+     * implements syncRs485Slave() and nothing more. Accepting a wider set here would let an operator
+     * save a template that the wizard then refuses to apply. Widen this only together with those two
+     * services.
+     */
+    public static function templateRules(string $prefix = ''): array
+    {
+        $rules = [
+            'id' => ['required', 'string', 'max:100', 'regex:/^[a-z0-9][a-z0-9-]*$/'],
+            'name' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:1000'],
+            'enabled' => ['required', 'boolean'],
+            'disabled_reason' => ['nullable', 'string', 'max:255'],
+            'connection_type' => ['required', Rule::in(['rs485'])],
+
+            'device' => ['present', 'array'],
+            'device.device_name' => ['nullable', 'string', 'max:255'],
+            'device.function_code' => ['nullable', 'integer', 'min:1', 'max:4'],
+            'device.register_address' => ['nullable', 'integer', 'min:0', 'max:65535'],
+            'device.baudrate' => ['nullable', 'integer', Rule::in([1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200])],
+            'device.serial_format' => ['nullable', 'string', 'max:8'],
 
             // The slave ID the operator fills in when applying the profile.
-            'roles.*.templates.*.user_inputs' => ['present', 'array', 'max:8'],
-            'roles.*.templates.*.user_inputs.*.key' => ['required', 'string', 'max:64'],
-            'roles.*.templates.*.user_inputs.*.label' => ['required', 'string', 'max:255'],
-            'roles.*.templates.*.user_inputs.*.type' => ['required', Rule::in(['number', 'text'])],
-            'roles.*.templates.*.user_inputs.*.min' => ['nullable', 'integer'],
-            'roles.*.templates.*.user_inputs.*.max' => ['nullable', 'integer'],
-            'roles.*.templates.*.user_inputs.*.default' => ['nullable'],
-            'roles.*.templates.*.user_inputs.*.required' => ['required', 'boolean'],
+            'user_inputs' => ['present', 'array', 'max:8'],
+            'user_inputs.*.key' => ['required', 'string', 'max:64'],
+            'user_inputs.*.label' => ['required', 'string', 'max:255'],
+            'user_inputs.*.type' => ['required', Rule::in(['number', 'text'])],
+            'user_inputs.*.min' => ['nullable', 'integer'],
+            'user_inputs.*.max' => ['nullable', 'integer'],
+            'user_inputs.*.default' => ['nullable'],
+            'user_inputs.*.required' => ['required', 'boolean'],
 
-            'roles.*.templates.*.parameters' => ['present', 'array', 'max:16'],
-            'roles.*.templates.*.parameters.*.name' => ['required', 'string', 'max:255'],
-            'roles.*.templates.*.parameters.*.unit' => ['nullable', 'string', 'max:32'],
-            'roles.*.templates.*.parameters.*.scale_factor' => ['required', 'numeric'],
-            'roles.*.templates.*.parameters.*.register_address' => ['required', 'integer', 'min:0', 'max:65535'],
+            'parameters' => ['present', 'array', 'max:16'],
+            'parameters.*.name' => ['required', 'string', 'max:255'],
+            'parameters.*.unit' => ['nullable', 'string', 'max:32'],
+            'parameters.*.scale_factor' => ['required', 'numeric'],
+            'parameters.*.register_address' => ['required', 'integer', 'min:0', 'max:65535'],
             // Despite the name, reg_count carries the Modbus data TYPE code, not a register count —
             // the firmware derives the span from the code. Valid codes are 1..27 (MB_TYPE_TABLE, see
-            // docs/modbus_data_type_codes.md). This was capped at 8 while the field was mistaken for
-            // a register count, which silently rejected every 64-bit and byte-swapped type.
-            'roles.*.templates.*.parameters.*.reg_count' => ['required', 'integer', 'between:1,27'],
-            'roles.*.templates.*.parameters.*.data_type_label' => ['nullable', 'string', 'max:64'],
-            'roles.*.templates.*.parameters.*.fast_poll' => ['required', 'boolean'],
-        ]);
+            // docs/modbus_data_type_codes.md).
+            'parameters.*.reg_count' => ['required', 'integer', 'between:1,27'],
+            'parameters.*.data_type_label' => ['nullable', 'string', 'max:64'],
+            'parameters.*.fast_poll' => ['required', 'boolean'],
+        ];
+
+        $prefixed = [];
+        foreach ($rules as $field => $rule) {
+            $prefixed[$prefix.$field] = $rule;
+        }
+
+        return $prefixed;
+    }
+
+    /**
+     * The wizard picks a template by id within a role, so two sensors of one role must not share one.
+     */
+    private function assertUniqueTemplateIds(array $validated): void
+    {
+        foreach ($validated['roles'] as $i => $role) {
+            $ids = ModeSensor::whereIn('key', $role['sensors'])->get()
+                ->map(fn (ModeSensor $sensor) => $sensor->definition['id'] ?? $sensor->key);
+
+            if ($ids->count() !== $ids->unique()->count()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    "roles.{$i}.sensors" => 'Dua sensor di role ini memakai id template yang sama.',
+                ]);
+            }
+        }
     }
 
     /**

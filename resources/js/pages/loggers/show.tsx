@@ -28,6 +28,7 @@ import {
     Plus,
     Power,
     Radio,
+    Send,
     RefreshCw,
     RotateCcw,
     Save,
@@ -52,6 +53,7 @@ import {
     ShieldAlert,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import type { ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LoggerToaster } from '@/components/logger-toaster';
 import { DtypeSelect } from '@/components/loggers/dtype-select';
@@ -140,6 +142,7 @@ import { ApiDocumentation } from './components/api-documentation';
 import { apiFetch } from './components/api-fetch';
 import { FtpConfigCard } from './components/ftp-config-card';
 import { UsbCopyCard } from './components/usb-copy-card';
+import { HttpPushCard } from './http-push-card';
 import { ModuleAiCard } from './module-ai-card';
 import type { LoggerRemoteDevice } from './module-ai-card';
 import {
@@ -562,7 +565,8 @@ type Rs485Param = {
     name: string;
     unit: string;
     scale_factor: string; // string-backed so float entry (e.g. 0.1) isn't clobbered
-    register_address: number;
+    // '' while the field is being retyped; creating is blocked until it is filled in.
+    register_address: number | '';
     reg_count: number;
     fast_poll: boolean;
 };
@@ -2970,6 +2974,10 @@ function SensorCrudPanel({
             (parameter) =>
                 parameter.name.length > SENSOR_PARAMETER_NAME_MAX_LENGTH,
         );
+    // The register address is required; an emptied field must not be created as 0.
+    const hasEmptyRs485Address =
+        form.connection_type === 'rs485' &&
+        rs485Form.params.some((parameter) => parameter.register_address === '');
     // Accordion: device groups (RS485 slave / RS232 port) can be collapsed.
     // Track collapsed keys; absent key = expanded. Default: all device groups closed.
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -3013,8 +3021,10 @@ function SensorCrudPanel({
     const addRs485Param = () =>
         setRs485Form((f) => {
             const nextReg =
-                Math.max(-1, ...f.params.map((p) => p.register_address ?? 0)) +
-                1;
+                Math.max(
+                    -1,
+                    ...f.params.map((p) => Number(p.register_address) || 0),
+                ) + 1;
             return {
                 ...f,
                 params: [
@@ -3066,7 +3076,8 @@ function SensorCrudPanel({
     };
 
     const submitRs485 = async () => {
-        if (readOnly || hasInvalidRs485ParameterName) return;
+        if (readOnly || hasInvalidRs485ParameterName || hasEmptyRs485Address)
+            return;
         setProcessing(true);
         setErrors({});
         const serialSynced =
@@ -3129,7 +3140,7 @@ function SensorCrudPanel({
                 unit: p.unit,
                 scale_factor:
                     p.scale_factor === '' ? 1 : Number(p.scale_factor),
-                register_address: p.register_address,
+                register_address: Number(p.register_address),
                 reg_count: p.reg_count,
                 fast_poll: p.fast_poll,
             })),
@@ -4221,21 +4232,40 @@ function SensorCrudPanel({
                                                 <Label className="text-xs">
                                                     Address
                                                 </Label>
+                                                {/* Text + numeric keypad, not type=number: no spinner, and
+                                                    the field can be emptied and retyped without a stray 0. */}
                                                 <Input
-                                                    type="number"
-                                                    min={0}
-                                                    max={65535}
+                                                    inputMode="numeric"
+                                                    placeholder="0 – 65535"
                                                     value={p.register_address}
-                                                    onChange={(e) =>
+                                                    aria-invalid={
+                                                        p.register_address ===
+                                                        ''
+                                                    }
+                                                    onChange={(e) => {
+                                                        const digits =
+                                                            e.target.value.replace(
+                                                                /\D/g,
+                                                                '',
+                                                            );
                                                         updateRs485Param(i, {
                                                             register_address:
-                                                                parseInt(
-                                                                    e.target
-                                                                        .value,
-                                                                ) || 0,
-                                                        })
-                                                    }
+                                                                digits === ''
+                                                                    ? ''
+                                                                    : Math.min(
+                                                                          65535,
+                                                                          Number(
+                                                                              digits,
+                                                                          ),
+                                                                      ),
+                                                        });
+                                                    }}
                                                 />
+                                                {p.register_address === '' && (
+                                                    <p className="text-xs text-red-500">
+                                                        Address wajib diisi.
+                                                    </p>
+                                                )}
                                             </div>
                                         </div>
                                         <div className="flex items-end gap-3">
@@ -4820,7 +4850,8 @@ function SensorCrudPanel({
                             disabled={
                                 readOnly ||
                                 processing ||
-                                hasInvalidRs485ParameterName
+                                hasInvalidRs485ParameterName ||
+                                hasEmptyRs485Address
                             }
                         >
                             {processing
@@ -6191,6 +6222,7 @@ function PlatformIntegrationCard({
     ministesyRawForward,
     disabled,
     integrations,
+    httpPush,
 }: {
     loggerId: string;
     ministesyEnabled: boolean;
@@ -6199,7 +6231,13 @@ function PlatformIntegrationCard({
     ministesyRawForward: boolean;
     disabled: boolean;
     integrations: Integration[];
+    // Set only on boards that have HTTP_PUSH (F407 BL11 / BL110 / BL1100).
+    httpPush?: Omit<ComponentProps<typeof HttpPushCard>, 'confirm'>;
 }) {
+    const [httpPushConfirm, setHttpPushConfirm] = useState<{
+        message: string;
+        onConfirm: () => void;
+    } | null>(null);
     const [showKey, setShowKey] = useState(false);
     const [editingStesy, setEditingStesy] = useState(false);
     const [stesyValues, setStesyValues] = useState({
@@ -6487,6 +6525,30 @@ function PlatformIntegrationCard({
                     )}
                 </div>
 
+                {/* ── HTTP Push: hourly push to a third-party server, set on the logger itself ── */}
+                {httpPush && (
+                    <div className="overflow-hidden rounded-lg border">
+                        <div className="flex items-center gap-3 p-3">
+                            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-emerald-50 dark:bg-emerald-950">
+                                <Send className="size-5 text-emerald-600" />
+                            </div>
+                            <div className="flex-1">
+                                <p className="text-sm font-semibold">
+                                    HTTP Push
+                                </p>
+                            </div>
+                        </div>
+                        <div className="border-t bg-muted/30 p-3">
+                            <HttpPushCard
+                                {...httpPush}
+                                confirm={(message, onConfirm) =>
+                                    setHttpPushConfirm({ message, onConfirm })
+                                }
+                            />
+                        </div>
+                    </div>
+                )}
+
                 {/* ── Dynamic integrations ── */}
                 {integrations.map((intg) => (
                     <IntegrationRow
@@ -6497,6 +6559,32 @@ function PlatformIntegrationCard({
                     />
                 ))}
             </CardContent>
+
+            <AlertDialog
+                open={httpPushConfirm !== null}
+                onOpenChange={(open) => !open && setHttpPushConfirm(null)}
+            >
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Tes kirim HTTP Push</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {httpPushConfirm?.message}
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Batal</AlertDialogCancel>
+                        <AlertDialogAction
+                            onClick={() => {
+                                const action = httpPushConfirm?.onConfirm;
+                                setHttpPushConfirm(null);
+                                action?.();
+                            }}
+                        >
+                            Kirim
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
 
             <IntegrationFormModal
                 key={addOpen ? 'add-open' : 'add-closed'}
@@ -7294,12 +7382,18 @@ function CalibrationCard({
                                             updateField(f.key, v)
                                         }
                                         disabled={
-                                            disabled || phase === 'sending'
+                                            disabled ||
+                                            phase === 'sending' ||
+                                            f.options.length === 0
                                         }
                                     >
                                         <SelectTrigger id={`calib_${f.key}`}>
                                             <SelectValue
-                                                placeholder={`Pilih ${f.label.toLowerCase()}`}
+                                                placeholder={
+                                                    f.options.length === 0
+                                                        ? 'Belum ada sensor — tambahkan di Mode Profiles'
+                                                        : `Pilih ${f.label.toLowerCase()}`
+                                                }
                                             />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -8232,6 +8326,67 @@ export default function LoggerShow({
     const serialOnly = logger.transport === 'serial';
     const transportMode: 'mqtt' | 'serial' =
         serialOnly || dongleEnabled ? 'serial' : 'mqtt';
+    // HTTP_PUSH lives on the F407 BL11 / BL110 / BL1100 only. It is shown under Platform Integration,
+    // so it needs its own command runner (the protocol panel's is private to it).
+    const boardVariant = inferBoardVariant(logger);
+    const httpPushBoard =
+        boardVariant === 'BL11' ||
+        boardVariant === 'BL110' ||
+        boardVariant === 'BL1100';
+    const runHttpPushCommand = async (
+        module: string,
+        payload: Record<string, unknown>,
+    ): Promise<ProtocolCommandResult> => {
+        if (transportMode === 'serial') {
+            if (!dongleEnabled) {
+                return {
+                    success: false,
+                    message: 'Dongle serial belum terhubung.',
+                };
+            }
+            return serialProtocolCommand(
+                module,
+                payload as ProtocolCommandPayload,
+            );
+        }
+        const response = await apiFetch('/api/mqtt/protocol/command', {
+            id_logger: logger.deviceIdentifier,
+            module,
+            payload,
+        });
+        return (await response.json()) as ProtocolCommandResult;
+    };
+    const loadHttpPushSensorNames = async () => {
+        const id = logger.deviceIdentifier;
+        if (!id) return null;
+        if (transportMode !== 'serial') return fetchSensorNames(id);
+
+        const cached = getCachedSensorNames(id);
+        if (cached) return cached;
+        const reply = await runHttpPushCommand('SENSORS', {
+            SENSORS: { cmd: 'GET_NAME' },
+        });
+        const list = (reply.data as { SENSORS?: unknown } | undefined)?.SENSORS;
+        if (!reply.success || !Array.isArray(list)) return null;
+        const names = list.flatMap((entry: Record<string, unknown>) =>
+            typeof entry?.nama === 'string'
+                ? [
+                      {
+                          nama: entry.nama,
+                          nilai: Number.isFinite(Number(entry.nilai))
+                              ? Number(entry.nilai)
+                              : null,
+                          satuan:
+                              typeof entry.satuan === 'string'
+                                  ? entry.satuan
+                                  : '',
+                      },
+                  ]
+                : [],
+        );
+        setCachedSensorNames(id, names);
+        return names;
+    };
     const [liveOverlay, setLiveOverlay] = useState<LiveLoggerOverlay>({
         sensorValues: {},
     });
@@ -9541,6 +9696,34 @@ export default function LoggerShow({
                             ministesyRawForward={logger.ministesyRawForward}
                             disabled={readOnly || logger.status === 'offline'}
                             integrations={logger.integrations ?? []}
+                            httpPush={
+                                httpPushBoard
+                                    ? {
+                                          deviceId:
+                                              logger.deviceIdentifier ?? '',
+                                          canSend:
+                                              transportMode === 'serial'
+                                                  ? dongleEnabled
+                                                  : Boolean(
+                                                        logger.deviceIdentifier,
+                                                    ) &&
+                                                    logger.status !== 'offline',
+                                          unavailableReason:
+                                              transportMode === 'serial'
+                                                  ? 'Hubungkan dongle serial dulu.'
+                                                  : !logger.deviceIdentifier
+                                                    ? 'Logger belum punya device identifier.'
+                                                    : logger.status ===
+                                                        'offline'
+                                                      ? 'Logger sedang offline, tombol aktif setelah logger online.'
+                                                      : undefined,
+                                          readOnly,
+                                          run: runHttpPushCommand,
+                                          loadSensorNames:
+                                              loadHttpPushSensorNames,
+                                      }
+                                    : undefined
+                            }
                         />
                         {logger.deviceIdentifier && (
                             <div className="grid gap-4 lg:grid-cols-2">

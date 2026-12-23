@@ -5,8 +5,10 @@ namespace App\Http\Controllers;
 use App\Jobs\SyncLoggerInfo;
 use App\Models\Logger;
 use App\Models\Sensor;
+use App\Services\HttpPushCrypto;
 use App\Services\IdHasher;
 use App\Services\MqttService;
+use App\Support\BoardModel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use RuntimeException;
@@ -1665,6 +1667,8 @@ class MqttController extends Controller
             'ROUTER',       // cellular router signal read over RS485 Modbus RTU (SET replies {"ROUTER SET":"OK"})
             'SENT_60S',     // 60-second telemetry publish on/off
             'SENT_1S',      // 1-second telemetry publish on/off
+            'HTTP_PUSH',    // F407 BL11/BL110/BL1100 — hourly HTTP(S) push to a third-party server
+            'STARLINK',     // BL-1 — Starlink dish readings on/off + values (fw 2.2.6+)
             'POWER',
             'POWER_CAL',
             'FTP',
@@ -1703,6 +1707,14 @@ class MqttController extends Controller
             return response()->json(['success' => false, 'message' => 'Logger not found'], 404);
         }
 
+        if ($module === 'HTTP_PUSH') {
+            $prepared = $this->prepareHttpPushPayload($payload, $logger);
+            if ($prepared instanceof JsonResponse) {
+                return $prepared;
+            }
+            $payload = $prepared;
+        }
+
         $mqtt = new MqttService();
         // OTA GET streams a multi-minute firmware download (spec §3.26) — allow up to ~5.5 min.
         // FTP READLOGS scans the device's SD card for daily syslog files, which is slow on a full
@@ -1712,7 +1724,16 @@ class MqttController extends Controller
         // number) before it answers, so it routinely outlasts the regular 15s wait.
         $isGcmSet = $module === 'GCM'
             && strtoupper((string) ($payload['GCM']['cmd'] ?? '')) === 'SET';
+        // HTTP_PUSH TES waits for the second reply, after the logger has talked to the third-party
+        // server: BL1100 stalls up to ~20s, BL110 keeps working, BL11 drops MQTT while it sends.
+        $isHttpPushTest = $module === 'HTTP_PUSH'
+            && strtoupper((string) ($payload['HTTP_PUSH']['cmd'] ?? '')) === 'TES';
         $protocolTimeout = match (true) {
+            $isHttpPushTest => match (BoardModel::variant($logger->model, $logger->serial_number, $logger->connection_type)) {
+                'BL1100' => 30,
+                'BL110' => 60,
+                default => 480,
+            },
             $module === 'OTA' => 330,
             $module === 'FTP' => (int) config('mqtt.ftp_timeout', 300),
             $isGcmSet => (int) config('mqtt.gcm_set_timeout', 45),
@@ -2114,7 +2135,7 @@ class MqttController extends Controller
         $request->merge(MqttService::normalizeCalibrationData($logger->logger_mode, $request->all()));
 
         // Dynamic validation based on mode's calibration_fields
-        $calibrationFields = $modeConfig->calibration_fields ?? [];
+        $calibrationFields = $modeConfig->resolvedCalibrationFields();
         $validationRules = [];
         foreach ($calibrationFields as $field) {
             $type = $field['type'] ?? 'number';
@@ -2239,6 +2260,87 @@ class MqttController extends Controller
         return 'pressure'; // safe default
     }
 
+    /**
+     * HTTP_PUSH SET may carry an API key in `header` ("Name: value"). The browser sends it plain over
+     * HTTPS; it is sealed here (AES-128-GCM, see HttpPushCrypto) before it is published, so the
+     * broker only ever sees "Name: enc:<base64>". Everything else passes through untouched.
+     *
+     * @return array|JsonResponse the payload to publish, or a 422/503 when it must not be sent
+     */
+    private function prepareHttpPushPayload(array $payload, Logger $logger): array|JsonResponse
+    {
+        $body = $payload['HTTP_PUSH'] ?? null;
+        if (! is_array($body) || strtoupper((string) ($body['cmd'] ?? '')) !== 'SET') {
+            return $payload;
+        }
+
+        $reject = fn (string $message, int $status = 422) => response()->json(
+            ['success' => false, 'message' => $message],
+            $status,
+        );
+
+        // Check the finished command against the MQTT size limit: BL11 truncates above 500 bytes.
+        $limit = BoardModel::variant($logger->model, $logger->serial_number, $logger->connection_type) === 'BL11'
+            ? 500
+            : 2000;
+        $assertSize = function (array $candidate) use ($limit, $reject) {
+            $size = strlen((string) json_encode($candidate, JSON_UNESCAPED_SLASHES));
+
+            return $size > $limit
+                ? $reject("Command {$size} byte, melebihi batas {$limit} byte lewat MQTT. Pakai USB atau Bluetooth.")
+                : null;
+        };
+
+        if (! array_key_exists('header', $body)) {
+            return $assertSize($payload) ?? $payload;
+        }
+
+        $header = $body['header'];
+        if (! is_string($header)) {
+            return $reject('Header harus berupa teks.');
+        }
+        if ($header === '') {
+            return $assertSize($payload) ?? $payload; // empty = delete the stored header
+        }
+
+        if (preg_match('/^([^:\s][^:]*):[ ]*(.+)$/', $header, $match) !== 1) {
+            return $reject('Format header: Nama: nilai.');
+        }
+        [, $name, $value] = $match;
+        $name = trim($name);
+
+        if (preg_match('/[^\x20-\x7E]/', $header) === 1 || str_contains($header, '"')) {
+            return $reject('Header tidak boleh berisi tanda kutip atau huruf non-ASCII.');
+        }
+        if (str_contains($value, '****')) {
+            return $reject('Nilai header masih berupa samaran (****). Isi API key yang asli.');
+        }
+        if (str_starts_with($value, 'enc:')) {
+            return $reject('Kirim API key apa adanya; enkripsi dilakukan server.');
+        }
+
+        // The AAD is "<logger id>|<url>" and must equal the command's url exactly, so a header
+        // cannot be sealed without the url it will be sent to.
+        $url = $body['url'] ?? null;
+        if (! is_string($url) || $url === '') {
+            return $reject('Sertakan url saat mengubah header: key terikat ke alamat tujuannya.');
+        }
+
+        $keyHex = config('mqtt.http_push_aes_key');
+        if (! HttpPushCrypto::isValidKeyHex($keyHex)) {
+            return $reject('Kunci enkripsi HTTP Push belum diatur di server (HTTP_PUSH_AES_KEY).', 503);
+        }
+
+        $sealed = $name.': '.HttpPushCrypto::encryptKey((string) $logger->device_identifier, $url, $value, $keyHex);
+        if (strlen($sealed) > 255) {
+            return $reject('Header terlalu panjang setelah dienkripsi (maks. 255 karakter). Perpendek API key.');
+        }
+
+        $payload['HTTP_PUSH']['header'] = $sealed;
+
+        return $assertSize($payload) ?? $payload;
+    }
+
     private function redactProtocolPayload(array $payload): array
     {
         if (isset($payload['AUTH']['pin'])) {
@@ -2247,6 +2349,11 @@ class MqttController extends Controller
 
         if (($payload['FTP']['cmd'] ?? null) === 'SET' && isset($payload['FTP']['d'][3])) {
             $payload['FTP']['d'][3] = '***';
+        }
+
+        // Already sealed by prepareHttpPushPayload(); redacted anyway so no key material is logged.
+        if (isset($payload['HTTP_PUSH']['header']) && $payload['HTTP_PUSH']['header'] !== '') {
+            $payload['HTTP_PUSH']['header'] = '***';
         }
 
         return $payload;

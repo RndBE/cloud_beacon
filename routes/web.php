@@ -14,6 +14,7 @@ use App\Http\Controllers\LoggerModeController;
 use App\Http\Controllers\MaintenanceTicketController;
 use App\Http\Controllers\ModeProfileAdminController;
 use App\Http\Controllers\ModeProfileController;
+use App\Http\Controllers\ModeSensorController;
 use App\Http\Controllers\ModuleFirmwareController;
 use App\Http\Controllers\ModuleProfileController;
 use App\Http\Controllers\MqttController;
@@ -271,6 +272,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('production/mode-profiles/{id}', [ModeProfileAdminController::class, 'destroy'])
         ->middleware('permission:production.mode-profiles')
         ->name('production.mode-profiles.destroy');
+
+    // Shared sensor library for the mode profiles above.
+    Route::post('production/mode-sensors', [ModeSensorController::class, 'store'])
+        ->middleware('permission:production.mode-profiles')
+        ->name('production.mode-sensors.store');
+    Route::put('production/mode-sensors/{key}', [ModeSensorController::class, 'update'])
+        ->middleware('permission:production.mode-profiles')
+        ->name('production.mode-sensors.update');
+    Route::delete('production/mode-sensors/{key}', [ModeSensorController::class, 'destroy'])
+        ->middleware('permission:production.mode-profiles')
+        ->name('production.mode-sensors.destroy');
 
     Route::post('api/check-serial', [ProductionController::class, 'checkSerial'])
         ->middleware('permission:production.check-serial')

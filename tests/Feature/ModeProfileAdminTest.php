@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\LoggerMode;
 use App\Models\ModeProfile;
 use App\Models\Permission;
 use App\Models\Role;
@@ -78,9 +79,15 @@ function samplePayload(array $overrides = []): array
             'label' => 'Sensor Curah Hujan',
             'required' => true,
             'mapping' => ['TESTMODE.Rain_Hour'],
-            'templates' => [sampleTemplate()],
+            // Sensors live in the shared library (seeded by the mode_sensors migration).
+            'sensors' => ['tb-400-04'],
         ]],
     ], $overrides);
+}
+
+function sensorPayload(array $overrides = []): array
+{
+    return sampleTemplate(array_merge(['id' => 'test-sensor', 'name' => 'Test Sensor'], $overrides));
 }
 
 // ── the cutover ───────────────────────────────────────────────────────────
@@ -207,37 +214,121 @@ it('rejects an invalid profile', function (array $overrides, string $field) {
     'lowercase mode' => [['mode' => 'lowercase'], 'mode'],
     'mode with spaces' => [['mode' => 'TWO WORDS'], 'mode'],
     'missing label' => [['label' => ''], 'label'],
-    'unknown connection type' => [
-        [['roles' => [['role' => 'r', 'label' => 'R', 'required' => true, 'templates' => [sampleTemplate(['connection_type' => 'zigbee'])]]]]][0],
-        'roles.0.templates.0.connection_type',
+    'unknown sensor key' => [
+        ['roles' => [['role' => 'r', 'label' => 'R', 'required' => true, 'sensors' => ['no-such-sensor']]]],
+        'roles.0.sensors.0',
     ],
-    'bad baudrate' => [
-        ['roles' => [['role' => 'r', 'label' => 'R', 'required' => true, 'templates' => [sampleTemplate(['device' => ['device_name' => 'X', 'function_code' => 3, 'register_address' => 0, 'baudrate' => 7777, 'serial_format' => '8N1']])]]]],
-        'roles.0.templates.0.device.baudrate',
+    'same sensor twice' => [
+        ['roles' => [['role' => 'r', 'label' => 'R', 'required' => true, 'sensors' => ['tb-400-04', 'tb-400-04']]]],
+        'roles.0.sensors.0',
     ],
-    'register out of range' => [
-        ['roles' => [['role' => 'r', 'label' => 'R', 'required' => true, 'templates' => [sampleTemplate(['parameters' => [['name' => 'X', 'unit' => 'mm', 'scale_factor' => 1, 'register_address' => 99999, 'reg_count' => 1, 'data_type_label' => null, 'fast_poll' => false]]])]]]],
-        'roles.0.templates.0.parameters.0.register_address',
-    ],
+]);
+
+// ── shared sensor library ─────────────────────────────────────────────────
+
+it('lists the library with the modes that use each sensor', function () {
+    $this->actingAs(modeProfileUser())
+        ->get(route('production.mode-profiles.index'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->has('sensors')
+            ->where('sensors', fn ($sensors) => collect($sensors)->firstWhere('key', 'tb-400-04')['usedBy'] === ['ARR']));
+});
+
+it('lets two modes use the same library sensor', function () {
+    $user = modeProfileUser();
+    $apms = ModeProfile::where('mode', 'APMS')->firstOrFail();
+    $roles = $apms->definition['roles'];
+    $roles[1]['sensors'] = ['tb-400-04']; // APMS rainfall role, same sensor as ARR
+
+    $this->actingAs($user)
+        ->put(route('production.mode-profiles.update', $apms->id), [
+            'mode' => 'APMS',
+            'label' => $apms->label,
+            'description' => null,
+            'enabled' => true,
+            'disabled_reason' => null,
+            'default_mapping' => $apms->definition['default_mapping'] ?? [],
+            'roles' => $roles,
+        ])
+        ->assertSessionHasNoErrors();
+
+    $db = new DbModeProfileCatalog;
+
+    expect($db->template('APMS', 'rainfall', 'tb-400-04')['name'])->toBe('TB-400-04')
+        ->and($db->template('ARR', 'rainfall', 'tb-400-04')['name'])->toBe('TB-400-04');
+});
+
+it('refuses two sensors with the same template id in one role', function () {
+    $user = modeProfileUser();
+    // tb-400-04 and tb-400-04-awr both expose the template id "tb-400-04".
+    $this->actingAs($user)
+        ->post(route('production.mode-profiles.store'), samplePayload([
+            'roles' => [['role' => 'rainfall', 'label' => 'R', 'required' => true, 'sensors' => ['tb-400-04', 'tb-400-04-awr']]],
+        ]))
+        ->assertSessionHasErrors('roles.0.sensors');
+});
+
+it('adds, edits and deletes a library sensor', function () {
+    $user = modeProfileUser();
+
+    $this->actingAs($user)
+        ->post(route('production.mode-sensors.store'), sensorPayload())
+        ->assertSessionHasNoErrors();
+    expect(App\Models\ModeSensor::where('key', 'test-sensor')->exists())->toBeTrue();
+
+    $this->actingAs($user)
+        ->put(route('production.mode-sensors.update', 'test-sensor'), sensorPayload(['name' => 'Nama Baru']))
+        ->assertSessionHasNoErrors();
+    expect(App\Models\ModeSensor::where('key', 'test-sensor')->value('name'))->toBe('Nama Baru');
+
+    $this->actingAs($user)
+        ->delete(route('production.mode-sensors.destroy', 'test-sensor'))
+        ->assertSessionHas('success');
+    expect(App\Models\ModeSensor::where('key', 'test-sensor')->exists())->toBeFalse();
+});
+
+it('edits a sensor once for every mode that uses it', function () {
+    $this->actingAs(modeProfileUser())
+        ->put(route('production.mode-sensors.update', 'tb-400-04'), sampleTemplate(['name' => 'TB-400-04 rev B']))
+        ->assertSessionHasNoErrors();
+
+    expect((new DbModeProfileCatalog)->template('ARR', 'rainfall', 'tb-400-04')['name'])->toBe('TB-400-04 rev B');
+});
+
+it('does not delete a sensor a mode still uses', function () {
+    $this->actingAs(modeProfileUser())
+        ->delete(route('production.mode-sensors.destroy', 'tb-400-04'))
+        ->assertSessionHas('error');
+
+    expect(App\Models\ModeSensor::where('key', 'tb-400-04')->exists())->toBeTrue();
+});
+
+it('rejects a duplicate sensor id', function () {
+    $this->actingAs(modeProfileUser())
+        ->post(route('production.mode-sensors.store'), sensorPayload(['id' => 'tb-400-04']))
+        ->assertSessionHasErrors('id');
+});
+
+it('rejects an invalid library sensor', function (array $overrides, string $field) {
+    $this->actingAs(modeProfileUser())
+        ->post(route('production.mode-sensors.store'), sensorPayload($overrides))
+        ->assertSessionHasErrors($field);
+})->with([
+    'unknown connection type' => [['connection_type' => 'zigbee'], 'connection_type'],
+    'bad baudrate' => [['device' => ['device_name' => 'X', 'function_code' => 3, 'register_address' => 0, 'baudrate' => 7777, 'serial_format' => '8N1']], 'device.baudrate'],
+    'register out of range' => [['parameters' => [['name' => 'X', 'unit' => 'mm', 'scale_factor' => 1, 'register_address' => 99999, 'reg_count' => 1, 'data_type_label' => null, 'fast_poll' => false]]], 'parameters.0.register_address'],
 ]);
 
 // ModeProfilePreviewService throws "MVP mode profile hanya mendukung template RS485" and
 // ModeProfileApplyService only implements syncRs485Slave(). Saving a non-RS485 template would
 // therefore produce something the wizard refuses to apply — reject it at the door instead.
-it('accepts only RS485 templates while the wizard supports nothing else', function (string $type, bool $ok) {
+it('accepts only RS485 sensors while the wizard supports nothing else', function (string $type, bool $ok) {
     $response = $this->actingAs(modeProfileUser())
-        ->post(route('production.mode-profiles.store'), samplePayload([
-            'roles' => [[
-                'role' => 'rainfall',
-                'label' => 'Sensor Curah Hujan',
-                'required' => true,
-                'templates' => [sampleTemplate(['connection_type' => $type])],
-            ]],
-        ]));
+        ->post(route('production.mode-sensors.store'), sensorPayload(['connection_type' => $type]));
 
     $ok
         ? $response->assertSessionHasNoErrors()
-        : $response->assertSessionHasErrors('roles.0.templates.0.connection_type');
+        : $response->assertSessionHasErrors('connection_type');
 })->with([
     'rs485' => ['rs485', true],
     'rs232' => ['rs232', false],
@@ -250,28 +341,21 @@ it('accepts only RS485 templates while the wizard supports nothing else', functi
 // mistaken for a register count, which silently rejected every 64-bit and byte-swapped type.
 it('accepts the whole Modbus dtype code range', function (int $code, bool $ok) {
     $response = $this->actingAs(modeProfileUser())
-        ->post(route('production.mode-profiles.store'), samplePayload([
-            'roles' => [[
-                'role' => 'rainfall',
-                'label' => 'Sensor Curah Hujan',
-                'required' => true,
-                'templates' => [sampleTemplate([
-                    'parameters' => [[
-                        'name' => 'Nilai',
-                        'unit' => 'mm',
-                        'scale_factor' => 0.1,
-                        'register_address' => 0,
-                        'reg_count' => $code,
-                        'data_type_label' => 'X',
-                        'fast_poll' => false,
-                    ]],
-                ])],
+        ->post(route('production.mode-sensors.store'), sensorPayload([
+            'parameters' => [[
+                'name' => 'Nilai',
+                'unit' => 'mm',
+                'scale_factor' => 0.1,
+                'register_address' => 0,
+                'reg_count' => $code,
+                'data_type_label' => 'X',
+                'fast_poll' => false,
             ]],
         ]));
 
     $ok
         ? $response->assertSessionHasNoErrors()
-        : $response->assertSessionHasErrors('roles.0.templates.0.parameters.0.reg_count');
+        : $response->assertSessionHasErrors('parameters.0.reg_count');
 })->with([
     'unsigned 16-bit (1)' => [1, true],
     'float32 big-endian (2)' => [2, true],
@@ -285,30 +369,30 @@ it('accepts the whole Modbus dtype code range', function (int $code, bool $ok) {
 
 // reg_count lands on the sensor row as `quantity` (ModeProfileApplyService), so the code has to
 // survive the round trip byte for byte — a shifted code decodes as a different data type.
-it('round-trips reg_count through to the catalogue', function () {
-    $this->actingAs(modeProfileUser())
-        ->post(route('production.mode-profiles.store'), samplePayload([
-            'roles' => [[
-                'role' => 'rainfall',
-                'label' => 'Sensor Curah Hujan',
-                'required' => true,
-                'templates' => [sampleTemplate([
-                    'parameters' => [[
-                        'name' => 'Total_32bit',
-                        'unit' => 'mm',
-                        'scale_factor' => 0.1,
-                        'register_address' => 4,
-                        'reg_count' => 2,
-                        'data_type_label' => 'Unsigned 32-bit',
-                        'fast_poll' => true,
-                    ]],
-                ])],
+it('round-trips reg_count through the library to the catalogue', function () {
+    $user = modeProfileUser();
+    $this->actingAs($user)
+        ->post(route('production.mode-sensors.store'), sensorPayload([
+            'parameters' => [[
+                'name' => 'Total_32bit',
+                'unit' => 'mm',
+                'scale_factor' => 0.1,
+                'register_address' => 4,
+                'reg_count' => 2,
+                'data_type_label' => 'Unsigned 32-bit',
+                'fast_poll' => true,
             ]],
         ]))
         ->assertSessionHasNoErrors();
 
+    $this->actingAs($user)
+        ->post(route('production.mode-profiles.store'), samplePayload([
+            'roles' => [['role' => 'rainfall', 'label' => 'R', 'required' => true, 'sensors' => ['test-sensor']]],
+        ]))
+        ->assertSessionHasNoErrors();
+
     $parameter = (new DbModeProfileCatalog)
-        ->template('TESTMODE', 'rainfall', 'tb-400-04')['parameters'][0];
+        ->template('TESTMODE', 'rainfall', 'test-sensor')['parameters'][0];
 
     expect($parameter['reg_count'])->toBe(2)
         ->and($parameter['register_address'])->toBe(4)
@@ -335,4 +419,43 @@ it('requires the mode-profiles permission', function () {
 
 it('requires authentication', function () {
     $this->get(route('production.mode-profiles.index'))->assertRedirect();
+});
+
+// ── calibration options follow the mode profile ───────────────────────────
+it('offers the rain sensors ticked in the mode profile as calibration options', function () {
+    $options = fn () => collect(
+        LoggerMode::where('slug', 'APMS')->firstOrFail()->resolvedCalibrationFields(),
+    )->firstWhere('key', 'arr_sensor')['options'];
+
+    // APMS has no rainfall sensors ticked, so the calibration offers none: no stale fixed list.
+    expect($options())->toBe([]);
+
+    $profile = ModeProfile::where('mode', 'APMS')->firstOrFail();
+    $definition = $profile->definition;
+    foreach ($definition['roles'] as &$role) {
+        if ($role['role'] === 'rainfall') {
+            $role['sensors'] = ['sem400', 'rk-200-03'];
+            unset($role['templates']);
+        }
+    }
+    unset($role);
+    $profile->update(['definition' => $definition]);
+
+    // A sensor added in Mode Profiles shows up at once; unticked ones disappear.
+    expect(collect($options())->pluck('value')->all())->toBe(['SEM400', 'RK-200-03']);
+});
+
+it('does the same for ARR, which has its own rainfall role', function () {
+    $profile = ModeProfile::where('mode', 'ARR')->firstOrFail();
+    $definition = $profile->definition;
+    foreach ($definition['roles'] as &$role) {
+        $role['sensors'] = ['rk-200-03'];
+    }
+    unset($role);
+    $profile->update(['definition' => $definition]);
+
+    $fields = collect(LoggerMode::where('slug', 'ARR')->firstOrFail()->resolvedCalibrationFields())
+        ->firstWhere('key', 'sensor');
+
+    expect(collect($fields['options'])->pluck('value')->all())->toBe(['RK-200-03']);
 });

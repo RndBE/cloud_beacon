@@ -3,6 +3,7 @@ import {
     ChevronDown,
     ChevronRight,
     Layers,
+    Pencil,
     Plus,
     Save,
     Trash2,
@@ -23,14 +24,23 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
 import type { BreadcrumbItem } from '@/types';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Shape mirrors ModeProfileCatalog: mode → roles → templates → parameters.
-// The wizard reads exactly this, so field names stay snake_case end to end.
+// Shape mirrors ModeProfileCatalog: mode → roles → sensors (library keys) → parameters.
+// Sensor templates live in one shared library; a role only lists which of them it offers.
+// Field names stay snake_case end to end because the wizard reads exactly this.
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 type ConnectionType = 'rs485' | 'rs232' | 'analog' | 'digital';
 
@@ -80,7 +90,16 @@ interface Role {
     required: boolean;
     // MAP_DATA slots this sensor feeds; the wizard only sends them when the role is kept.
     mapping?: string[];
-    templates: Template[];
+    // Keys into the shared sensor library; the sensors themselves are defined once, in the library.
+    sensors: string[];
+}
+
+// A sensor in the shared library, with the modes whose roles pick it.
+interface LibrarySensor {
+    key: string;
+    name: string;
+    template: Template;
+    usedBy: string[];
 }
 
 interface ProfileItem {
@@ -99,6 +118,7 @@ interface ProfileItem {
 
 interface PageProps {
     profiles: ProfileItem[];
+    sensors: LibrarySensor[];
     [key: string]: unknown;
 }
 
@@ -157,7 +177,7 @@ function emptyTemplate(): Template {
 }
 
 function emptyRole(): Role {
-    return { role: '', label: '', required: true, mapping: [], templates: [] };
+    return { role: '', label: '', required: true, mapping: [], sensors: [] };
 }
 
 function blankProfile(): ProfileItem {
@@ -205,7 +225,7 @@ function toRoleKey(value: string): string {
 // form this deep. Turn the path into the place the operator is actually looking at.
 function describeErrorField(path: string): string {
     const match =
-        /^roles\.(\d+)(?:\.templates\.(\d+))?(?:\.(parameters|user_inputs)\.(\d+))?/.exec(
+        /^roles\.(\d+)(?:\.(?:templates|sensors)\.(\d+))?(?:\.(parameters|user_inputs)\.(\d+))?/.exec(
             path,
         );
 
@@ -413,12 +433,17 @@ function TemplateEditor({
     template,
     onChange,
     onRemove,
+    defaultOpen = false,
+    idLocked = false,
 }: {
     template: Template;
     onChange: (next: Template) => void;
-    onRemove: () => void;
+    onRemove?: () => void;
+    defaultOpen?: boolean;
+    // A saved library sensor keeps its id: its key in the library is that id.
+    idLocked?: boolean;
 }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useState(defaultOpen);
     // An id that already exists came from the catalogue, so never overwrite it from the name.
     const [idTouched, setIdTouched] = useState(template.id !== '');
     const isRs485 = template.connection_type === 'rs485';
@@ -455,14 +480,16 @@ function TemplateEditor({
                 <span className="ml-auto text-[11px] text-muted-foreground">
                     {template.parameters.length} parameter
                 </span>
-                <button
-                    type="button"
-                    aria-label={`Hapus template ${template.name || 'baru'}`}
-                    className="text-muted-foreground hover:text-red-500"
-                    onClick={onRemove}
-                >
-                    <Trash2 className="size-3.5" />
-                </button>
+                {onRemove && (
+                    <button
+                        type="button"
+                        aria-label={`Hapus template ${template.name || 'baru'}`}
+                        className="text-muted-foreground hover:text-red-500"
+                        onClick={onRemove}
+                    >
+                        <Trash2 className="size-3.5" />
+                    </button>
+                )}
             </div>
 
             {open && (
@@ -472,6 +499,7 @@ function TemplateEditor({
                             <Input
                                 className={inputClass}
                                 value={template.id}
+                                disabled={idLocked}
                                 onChange={(e) => {
                                     setIdTouched(true);
                                     onChange({
@@ -685,9 +713,11 @@ function TemplateEditor({
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModeEditor({
     profile,
+    library,
     onCancel,
 }: {
     profile: ProfileItem;
+    library: LibrarySensor[];
     onCancel: () => void;
 }) {
     const isNew = profile.id === 0;
@@ -992,46 +1022,70 @@ function ModeEditor({
                             />
                         </Field>
 
-                        <div className="grid gap-2">
-                            {role.templates.map((template, templateIndex) => (
-                                <TemplateEditor
-                                    key={`template-${roleIndex}-${templateIndex}`}
-                                    template={template}
-                                    onChange={(next) =>
-                                        patchRole(roleIndex, {
-                                            templates: role.templates.map(
-                                                (t, i) =>
-                                                    i === templateIndex
-                                                        ? next
-                                                        : t,
-                                            ),
-                                        })
-                                    }
-                                    onRemove={() =>
-                                        patchRole(roleIndex, {
-                                            templates: role.templates.filter(
-                                                (_, i) => i !== templateIndex,
-                                            ),
-                                        })
-                                    }
-                                />
-                            ))}
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="h-7 w-fit gap-1 text-xs"
-                                onClick={() =>
-                                    patchRole(roleIndex, {
-                                        templates: [
-                                            ...role.templates,
-                                            emptyTemplate(),
-                                        ],
-                                    })
-                                }
-                            >
-                                <Plus className="size-3" /> Tambah sensor
-                            </Button>
+                        <div className="grid gap-1.5">
+                            <p className="text-[11px] text-muted-foreground">
+                                Sensor yang bisa dipilih operator di role ini (
+                                {role.sensors.length} dipilih). Daftar diambil
+                                dari Pustaka Sensor.
+                            </p>
+                            {library.length === 0 ? (
+                                <p className="text-[11px] text-muted-foreground">
+                                    Pustaka sensor masih kosong. Tambahkan
+                                    sensor di bagian Pustaka Sensor di bawah.
+                                </p>
+                            ) : (
+                                <div className="grid max-h-56 gap-1 overflow-y-auto rounded-md border bg-background p-1.5 sm:grid-cols-2">
+                                    {library.map((sensor) => {
+                                        const checked = role.sensors.includes(
+                                            sensor.key,
+                                        );
+                                        const others = sensor.usedBy.filter(
+                                            (mode) => mode !== draft.mode,
+                                        );
+                                        return (
+                                            <label
+                                                key={sensor.key}
+                                                className={`flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-xs transition-colors hover:bg-accent ${
+                                                    checked
+                                                        ? 'border-primary/50 bg-primary/5'
+                                                        : 'border-transparent'
+                                                }`}
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    className="mt-0.5"
+                                                    checked={checked}
+                                                    onChange={(e) =>
+                                                        patchRole(roleIndex, {
+                                                            sensors: e.target
+                                                                .checked
+                                                                ? [
+                                                                      ...role.sensors,
+                                                                      sensor.key,
+                                                                  ]
+                                                                : role.sensors.filter(
+                                                                      (key) =>
+                                                                          key !==
+                                                                          sensor.key,
+                                                                  ),
+                                                        })
+                                                    }
+                                                />
+                                                <span className="min-w-0 flex-1">
+                                                    <span className="block truncate font-medium">
+                                                        {sensor.name}
+                                                    </span>
+                                                    <span className="block truncate font-mono text-[10px] text-muted-foreground">
+                                                        {sensor.key}
+                                                        {others.length > 0 &&
+                                                            ` · dipakai ${others.join(', ')}`}
+                                                    </span>
+                                                </span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            )}
                         </div>
                     </div>
                 ))}
@@ -1041,8 +1095,237 @@ function ModeEditor({
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Sensor library — every sensor is defined once here; modes only pick from it.
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+function SensorLibrary({ sensors }: { sensors: LibrarySensor[] }) {
+    // `existing` is the key of the sensor being edited; null = creating a new one.
+    const [dialog, setDialog] = useState<{
+        existing: string | null;
+        template: Template;
+    } | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [errors, setErrors] = useState<Record<string, string>>({});
+    const [pendingDelete, setPendingDelete] = useState<LibrarySensor | null>(
+        null,
+    );
+
+    function save() {
+        if (!dialog) return;
+        setSaving(true);
+        setErrors({});
+        const options = {
+            preserveScroll: true,
+            onError: (formErrors: Record<string, string>) =>
+                setErrors(formErrors),
+            onSuccess: () => setDialog(null),
+            onFinish: () => setSaving(false),
+        };
+        // Same cast as the mode editor: the typed template is not an Inertia RequestPayload.
+        const payload = dialog.template as any;
+        if (dialog.existing) {
+            router.put(
+                `/production/mode-sensors/${dialog.existing}`,
+                payload,
+                options,
+            );
+        } else {
+            router.post('/production/mode-sensors', payload, options);
+        }
+    }
+
+    return (
+        <div className="grid gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <h2 className="text-base font-semibold">Pustaka Sensor</h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                        Semua sensor dibuat sekali di sini. Mode tinggal memilih
+                        sensor dari daftar ini; mengubah sensor berlaku di semua
+                        mode yang memakainya.
+                    </p>
+                </div>
+                <Button
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => {
+                        setErrors({});
+                        setDialog({
+                            existing: null,
+                            template: emptyTemplate(),
+                        });
+                    }}
+                >
+                    <Plus className="size-3.5" /> Sensor baru
+                </Button>
+            </div>
+
+            {sensors.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                    Belum ada sensor di pustaka.
+                </p>
+            )}
+
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                {sensors.map((sensor) => (
+                    <div
+                        key={sensor.key}
+                        className="flex items-start gap-2 rounded-lg border p-3"
+                    >
+                        <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">
+                                {sensor.name}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-muted-foreground">
+                                {sensor.key} ·{' '}
+                                {sensor.template.parameters.length} parameter
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                                {sensor.usedBy.length === 0 ? (
+                                    <span className="text-[10px] text-muted-foreground">
+                                        belum dipakai mode
+                                    </span>
+                                ) : (
+                                    sensor.usedBy.map((mode) => (
+                                        <Badge
+                                            key={mode}
+                                            variant="outline"
+                                            className="font-mono text-[10px]"
+                                        >
+                                            {mode}
+                                        </Badge>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                        <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Edit ${sensor.name}`}
+                            onClick={() => {
+                                setErrors({});
+                                setDialog({
+                                    existing: sensor.key,
+                                    template: sensor.template,
+                                });
+                            }}
+                        >
+                            <Pencil className="size-3.5" />
+                        </Button>
+                        <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className="text-muted-foreground hover:text-red-500"
+                            aria-label={`Hapus ${sensor.name}`}
+                            disabled={sensor.usedBy.length > 0}
+                            title={
+                                sensor.usedBy.length > 0
+                                    ? `Masih dipakai ${sensor.usedBy.join(', ')}`
+                                    : 'Hapus dari pustaka'
+                            }
+                            onClick={() => setPendingDelete(sensor)}
+                        >
+                            <Trash2 className="size-3.5" />
+                        </Button>
+                    </div>
+                ))}
+            </div>
+
+            <Dialog
+                open={dialog !== null}
+                onOpenChange={(open) => !open && setDialog(null)}
+            >
+                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {dialog?.existing ? 'Edit sensor' : 'Sensor baru'}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {dialog?.existing
+                                ? 'Perubahan berlaku di semua mode yang memakai sensor ini.'
+                                : 'Sensor ini bisa dipilih di mode mana pun setelah disimpan.'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {Object.keys(errors).length > 0 && (
+                        <ul className="rounded-md border border-red-500/20 bg-red-500/5 p-3 text-[11px] text-red-600 dark:text-red-400">
+                            {Object.entries(errors).map(([key, message]) => (
+                                <li key={key}>{message}</li>
+                            ))}
+                        </ul>
+                    )}
+                    {dialog && (
+                        <TemplateEditor
+                            // Remount per sensor so its open/id state starts fresh.
+                            key={dialog.existing ?? 'new'}
+                            template={dialog.template}
+                            defaultOpen
+                            idLocked={dialog.existing !== null}
+                            onChange={(template) =>
+                                setDialog({ ...dialog, template })
+                            }
+                        />
+                    )}
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={() => setDialog(null)}
+                        >
+                            Batal
+                        </Button>
+                        <Button
+                            className="gap-1.5"
+                            disabled={
+                                saving ||
+                                !dialog?.template.id ||
+                                !dialog?.template.name
+                            }
+                            onClick={save}
+                        >
+                            <Save className="size-3.5" />
+                            {saving ? 'Menyimpan…' : 'Simpan'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <AlertDialog
+                open={pendingDelete !== null}
+                onOpenChange={(open) => !open && setPendingDelete(null)}
+            >
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>
+                            Hapus sensor {pendingDelete?.name}?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                            Sensor ini dihapus dari pustaka. Tidak ada mode yang
+                            memakainya.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>Batal</AlertDialogCancel>
+                        <AlertDialogAction
+                            className="bg-red-600 hover:bg-red-700"
+                            onClick={() => {
+                                if (!pendingDelete) return;
+                                router.delete(
+                                    `/production/mode-sensors/${pendingDelete.key}`,
+                                    { preserveScroll: true },
+                                );
+                                setPendingDelete(null);
+                            }}
+                        >
+                            Hapus
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </div>
+    );
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 export default function ModeProfilesPage() {
-    const { profiles } = usePage<PageProps>().props;
+    const { profiles, sensors } = usePage<PageProps>().props;
     const [editing, setEditing] = useState<ProfileItem | null>(null);
     const [pendingDelete, setPendingDelete] = useState<ProfileItem | null>(
         null,
@@ -1051,7 +1334,7 @@ export default function ModeProfilesPage() {
     const totals = useMemo(
         () => ({
             enabled: profiles.filter((profile) => profile.enabled).length,
-            templates: profiles.reduce(
+            placements: profiles.reduce(
                 (sum, profile) => sum + profile.templateCount,
                 0,
             ),
@@ -1067,14 +1350,14 @@ export default function ModeProfilesPage() {
                     <div>
                         <h1 className="text-xl font-bold">Mode Profiles</h1>
                         <p className="mt-1 text-sm text-muted-foreground">
-                            Template sensor dan slave per mode. Dipakai Mode
-                            Profile Wizard di halaman logger untuk menulis{' '}
+                            Mode memilih sensor dari Pustaka Sensor. Dipakai
+                            Mode Profile Wizard di halaman logger untuk menulis{' '}
                             <code>SENSORS</code> dan <code>MAP_DATA</code> ke
                             perangkat.
                         </p>
                         <p className="mt-1 text-xs text-muted-foreground">
                             {profiles.length} mode · {totals.enabled} aktif ·{' '}
-                            {totals.templates} template sensor
+                            {sensors.length} sensor di pustaka
                         </p>
                     </div>
                     {!editing && (
@@ -1091,6 +1374,7 @@ export default function ModeProfilesPage() {
                     <ModeEditor
                         key={editing.id}
                         profile={editing}
+                        library={sensors}
                         onCancel={() => setEditing(null)}
                     />
                 ) : (
@@ -1168,6 +1452,8 @@ export default function ModeProfilesPage() {
                         ))}
                     </div>
                 )}
+
+                {!editing && <SensorLibrary sensors={sensors} />}
             </div>
 
             <AlertDialog

@@ -2,6 +2,7 @@
 
 use App\Models\Logger;
 use App\Models\LoggerMode;
+use App\Models\ModeProfile;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\IdHasher;
@@ -21,6 +22,8 @@ function expectApmsMode(LoggerMode $mode): void
             'arr_source',
             'arr_sensor',
             'soil_source',
+            'temp_source',
+            'ec_source',
         ])
         ->and($mode->calibration_fields[4]['options'])->toBe([
             ['value' => 'TB-400-04', 'label' => 'TB-400-04'],
@@ -34,6 +37,22 @@ function expectArrMode(LoggerMode $mode): void
         ['value' => 'TB-400-04', 'label' => 'TB-400-04'],
         ['value' => 'SEM400', 'label' => 'SEM400'],
     ]);
+}
+
+// The rain-sensor choices come from the sensors ticked for the mode's rainfall role in Mode
+// Profiles, so a calibration only validates once the profile offers them.
+function offerRainSensors(string $mode, array $keys): void
+{
+    $profile = ModeProfile::where('mode', $mode)->firstOrFail();
+    $definition = $profile->definition;
+    foreach ($definition['roles'] as &$role) {
+        if ($role['role'] === 'rainfall') {
+            $role['sensors'] = $keys;
+            unset($role['templates']);
+        }
+    }
+    unset($role);
+    $profile->update(['definition' => $definition]);
 }
 
 it('registers APMS through the database migration', function () {
@@ -71,13 +90,14 @@ it('exposes APMS to the web logger configurator', function () {
             ->where('logger.availableModes', fn ($modes) => collect($modes)->contains(
                 fn ($mode) => $mode['slug'] === 'APMS'
                     && $mode['hasCalibration'] === true
-                    && count($mode['calibrationFields']) === 6,
+                    && count($mode['calibrationFields']) === 8,
             ))
             ->where('logger.calibrationData.arr_sensor', 'TB-400-04')
         );
 });
 
 it('validates and forwards the exact APMS calibration parameters', function () {
+    offerRainSensors('APMS', ['tb-400-04', 'sem400']);
     config([
         'mqtt.host' => '127.0.0.1',
         'mqtt.port' => 1,
@@ -96,6 +116,8 @@ it('validates and forwards the exact APMS calibration parameters', function () {
         'arr_source' => 'rainfall.day',
         'arr_sensor' => 'TB-400-04',
         'soil_source' => 'soil.moist',
+        'temp_source' => 'soil.temp',
+        'ec_source' => 'soil.ec',
     ];
 
     $this->mock(MqttService::class)
@@ -120,6 +142,7 @@ it('validates and forwards the exact APMS calibration parameters', function () {
 });
 
 it('forwards SEM400 unchanged for APMS calibration', function () {
+    offerRainSensors('APMS', ['tb-400-04', 'sem400']);
     $user = User::factory()->create();
     $logger = Logger::factory()->create([
         'user_id' => $user->id,
@@ -133,6 +156,8 @@ it('forwards SEM400 unchanged for APMS calibration', function () {
         'arr_source' => 'rainfall.day',
         'arr_sensor' => 'SEM400',
         'soil_source' => 'soil.moist',
+        'temp_source' => 'soil.temp',
+        'ec_source' => 'soil.ec',
     ];
 
     $this->mock(MqttService::class)
@@ -158,6 +183,7 @@ it('forwards SEM400 unchanged for APMS calibration', function () {
 });
 
 it('accepts legacy RK400-04 requests and forwards TB-400-04 to APMS', function () {
+    offerRainSensors('APMS', ['tb-400-04', 'sem400']);
     $user = User::factory()->create();
     $logger = Logger::factory()->create([
         'user_id' => $user->id,
@@ -171,6 +197,8 @@ it('accepts legacy RK400-04 requests and forwards TB-400-04 to APMS', function (
         'arr_source' => 'rainfall.day',
         'arr_sensor' => 'TB-400-04',
         'soil_source' => 'soil.moist',
+        'temp_source' => 'soil.temp',
+        'ec_source' => 'soil.ec',
     ];
 
     $this->mock(MqttService::class)
@@ -247,6 +275,8 @@ it('normalizes legacy RK400-04 returned by logger calibration GET', function () 
             'data' => [
                 'arr_sensor' => 'RK400-04',
                 'soil_source' => 'soil.moist',
+                'temp_source' => 'soil.temp',
+                'ec_source' => 'soil.ec',
             ],
         ]);
 
@@ -280,6 +310,8 @@ it('rejects unsupported sensors for APMS calibration', function () {
             'arr_source' => 'rainfall.day',
             'arr_sensor' => 'UNKNOWN',
             'soil_source' => 'soil.moist',
+            'temp_source' => 'soil.temp',
+            'ec_source' => 'soil.ec',
         ])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('arr_sensor');

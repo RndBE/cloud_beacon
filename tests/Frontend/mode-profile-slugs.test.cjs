@@ -47,7 +47,8 @@ const ROLE_KEY_RULE = /^[a-z][a-z0-9_]*$/;
 test('the sanitisers still match the rules the controller enforces', () => {
     assert.match(
         controllerSource,
-        /'roles\.\*\.templates\.\*\.id'.*regex:\/\^\[a-z0-9\]\[a-z0-9-\]\*\$\//s,
+        // The template rules moved into templateRules() when sensors became a shared library.
+        /function templateRules[\s\S]*'id' => \[[^\]]*regex:\/\^\[a-z0-9\]\[a-z0-9-\]\*\$\//,
     );
     assert.match(
         controllerSource,
@@ -118,7 +119,10 @@ test('the page sanitises on input and derives the id from the name', () => {
 
 // "roles.0.templates.0.id" tells an operator nothing about where to look in a form this deep.
 test('validation errors are labelled with a human location', () => {
-    assert.match(pageSource, /function describeErrorField\(path: string\): string/);
+    assert.match(
+        pageSource,
+        /function describeErrorField\(path: string\): string/,
+    );
     assert.match(pageSource, /Role \$\{Number\(match\[1\]\) \+ 1\}/);
     assert.match(pageSource, /Sensor \$\{Number\(match\[2\]\) \+ 1\}/);
     assert.match(pageSource, /Parameter \$\{Number\(match\[4\]\) \+ 1\}/);
