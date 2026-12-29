@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\CloudWebBridgeController;
 use App\Http\Controllers\Api\DeviceDataController;
+use App\Http\Controllers\Api\DeviceImageController;
 use App\Http\Controllers\Api\LoggerApiController;
 use App\Http\Controllers\Api\Mobile\AuthController;
 use App\Http\Controllers\Api\Mobile\ForwardingLogController;
@@ -47,6 +48,12 @@ Route::prefix('v1')->group(function () {
     Route::post('device/push', [DeviceDataController::class, 'push'])
         ->middleware('throttle:device-push')
         ->name('api.v1.device.push');
+
+    // Kamera mengirim gambar (multipart: id_logger + gambar). Tanpa autentikasi, sama
+    // seperti device/push: logger dikenali dari ID-nya.
+    Route::post('device/image', [DeviceImageController::class, 'store'])
+        ->middleware('throttle:device-image')
+        ->name('api.v1.device.image');
 
     // Mobile App — Production device lookup (QR scan)
     Route::post('production/lookup', [ProductionController::class, 'lookupSerial'])

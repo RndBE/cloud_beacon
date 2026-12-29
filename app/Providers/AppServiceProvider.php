@@ -39,6 +39,13 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(300)->by('push-id|'.$request->input('id_alat', $request->ip())),
             Limit::perMinute(2000)->by('push-ip|'.$request->ip()),
         ]);
+
+        // Gambar jauh lebih besar dari data sensor dan endpointnya terbuka, jadi kuotanya
+        // ketat supaya satu pengirim tidak bisa memenuhi disk.
+        RateLimiter::for('device-image', fn (Request $request) => [
+            Limit::perMinute(10)->by('image-id|'.json_encode($request->input('id_logger'))),
+            Limit::perMinute(60)->by('image-ip|'.$request->ip()),
+        ]);
     }
 
     /**

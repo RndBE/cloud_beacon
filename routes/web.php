@@ -10,6 +10,7 @@ use App\Http\Controllers\ForwardingLogController;
 use App\Http\Controllers\GcmBindingController;
 use App\Http\Controllers\IntegrationController;
 use App\Http\Controllers\LoggerController;
+use App\Http\Controllers\LoggerImageController;
 use App\Http\Controllers\LoggerModeController;
 use App\Http\Controllers\MaintenanceTicketController;
 use App\Http\Controllers\ModeProfileAdminController;
@@ -141,6 +142,13 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('loggers/{id}/security/photo', [SecurityCardController::class, 'photo'])
         ->middleware('permission:loggers.create')
         ->name('loggers.security.photo');
+    Route::get('loggers/{id}/images', [LoggerImageController::class, 'index'])
+        ->middleware('permission:loggers.view')
+        ->name('loggers.images.index');
+    Route::get('loggers/{id}/images/{image}', [LoggerImageController::class, 'file'])
+        ->middleware('permission:loggers.view')
+        ->whereNumber('image')
+        ->name('loggers.images.file');
     Route::get('loggers/{id}', [LoggerController::class, 'show'])
         ->middleware('permission:loggers.view')
         ->name('loggers.show');

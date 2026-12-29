@@ -9,7 +9,7 @@ import {
     ChevronDown,
     ChevronRight,
     Clock,
-    Code2,
+    // Code2, // tab API disembunyikan
     Cpu,
     Database,
     Download,
@@ -50,6 +50,7 @@ import {
     ShieldCheck,
     AlertCircle,
     HeartPulse,
+    Images,
     ShieldAlert,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
@@ -138,11 +139,12 @@ import {
     guessSensorType,
 } from '@/lib/sensor-form';
 import type { BreadcrumbItem } from '@/types';
-import { ApiDocumentation } from './components/api-documentation';
+// import { ApiDocumentation } from './components/api-documentation'; // tab API disembunyikan
 import { apiFetch } from './components/api-fetch';
 import { FtpConfigCard } from './components/ftp-config-card';
 import { UsbCopyCard } from './components/usb-copy-card';
 import { HttpPushCard } from './http-push-card';
+import { LoggerImagesCard } from './logger-images-card';
 import { ModuleAiCard } from './module-ai-card';
 import type { LoggerRemoteDevice } from './module-ai-card';
 import {
@@ -9083,12 +9085,20 @@ export default function LoggerShow({
                             {t('loggerDetail.tab_system')}
                         </TabsTrigger>
                         <TabsTrigger
+                            value="images"
+                            className="cursor-pointer gap-1.5"
+                        >
+                            <Images className="size-3.5" />
+                            {t('loggerDetail.tab_images')}
+                        </TabsTrigger>
+                        <TabsTrigger
                             value="logs"
                             className="cursor-pointer gap-1.5"
                         >
                             <Terminal className="size-3.5" />
                             {t('loggerDetail.tab_logs')}
                         </TabsTrigger>
+                        {/* Tab API disembunyikan dulu; isinya di bawah dan import-nya ikut di-comment.
                         <TabsTrigger
                             value="api"
                             className="cursor-pointer gap-1.5"
@@ -9096,6 +9106,7 @@ export default function LoggerShow({
                             <Code2 className="size-3.5" />
                             {t('loggerDetail.tab_api')}
                         </TabsTrigger>
+                        */}
                     </TabsList>
 
                     {/* ==================== OVERVIEW ==================== */}
@@ -9923,6 +9934,15 @@ export default function LoggerShow({
 
                     {/* Advanced Settings removed: NET/RTC → Mode, POWER/POWER_CAL + FTP tools → System. */}
 
+                    {/* ==================== IMAGES ==================== */}
+                    <TabsContent value="images" className="mt-6 space-y-4">
+                        <LoggerImagesCard
+                            loggerId={logger.id}
+                            timezone={logger.timezone}
+                            timezoneAbbr={logger.timezoneAbbr}
+                        />
+                    </TabsContent>
+
                     {/* ==================== LOGS ==================== */}
                     <TabsContent value="logs" className="mt-6 space-y-4">
                         <Card>
@@ -10014,13 +10034,14 @@ export default function LoggerShow({
                         </Card>
                     </TabsContent>
 
-                    {/* ==================== API ==================== */}
+                    {/* ==================== API (disembunyikan) ====================
                     <TabsContent value="api" className="mt-6 space-y-4">
                         <ApiDocumentation
                             loggerId={logger.id}
                             loggerName={logger.name}
                         />
                     </TabsContent>
+                    */}
                 </Tabs>
 
                 {/* Delete Dialog */}
