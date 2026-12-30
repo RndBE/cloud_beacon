@@ -50,7 +50,7 @@ import {
     ShieldCheck,
     AlertCircle,
     HeartPulse,
-    Images,
+    // Images, // tab Gambar disembunyikan
     ShieldAlert,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
@@ -160,7 +160,7 @@ import type {
     ProtocolPanelHandle,
 } from './protocol';
 import type { LeoSendConfig, ProtocolLogger } from './protocol';
-import { SecurityCamCard } from './security-cam-card';
+// import { SecurityCamCard } from './security-cam-card'; // kartu pasang alat disembunyikan
 import { SerialFirmwareUpdate } from './serial-firmware-update';
 import type { SerialFirmware } from './serial-firmware-update';
 
@@ -9084,6 +9084,7 @@ export default function LoggerShow({
                             <Cpu className="size-3.5" />
                             {t('loggerDetail.tab_system')}
                         </TabsTrigger>
+                        {/* Tab Gambar disembunyikan; galerinya pindah ke Module > Security Cam.
                         <TabsTrigger
                             value="images"
                             className="cursor-pointer gap-1.5"
@@ -9091,6 +9092,7 @@ export default function LoggerShow({
                             <Images className="size-3.5" />
                             {t('loggerDetail.tab_images')}
                         </TabsTrigger>
+                        */}
                         <TabsTrigger
                             value="logs"
                             className="cursor-pointer gap-1.5"
@@ -9847,10 +9849,19 @@ export default function LoggerShow({
                                                       {
                                                           value: 'security-cam',
                                                           label: 'Security Cam',
+                                                          // Kartu pasang alat Security System disembunyikan dulu
+                                                          // (import-nya ikut di-comment):
+                                                          // <SecurityCamCard loggerId={logger.id} />
                                                           content: (
-                                                              <SecurityCamCard
+                                                              <LoggerImagesCard
                                                                   loggerId={
                                                                       logger.id
+                                                                  }
+                                                                  timezone={
+                                                                      logger.timezone
+                                                                  }
+                                                                  timezoneAbbr={
+                                                                      logger.timezoneAbbr
                                                                   }
                                                               />
                                                           ),
@@ -9934,7 +9945,7 @@ export default function LoggerShow({
 
                     {/* Advanced Settings removed: NET/RTC → Mode, POWER/POWER_CAL + FTP tools → System. */}
 
-                    {/* ==================== IMAGES ==================== */}
+                    {/* ==================== IMAGES (disembunyikan, lihat Module > Security Cam) ====================
                     <TabsContent value="images" className="mt-6 space-y-4">
                         <LoggerImagesCard
                             loggerId={logger.id}
@@ -9942,6 +9953,7 @@ export default function LoggerShow({
                             timezoneAbbr={logger.timezoneAbbr}
                         />
                     </TabsContent>
+                    */}
 
                     {/* ==================== LOGS ==================== */}
                     <TabsContent value="logs" className="mt-6 space-y-4">

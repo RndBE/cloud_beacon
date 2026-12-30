@@ -29,7 +29,7 @@ test('logger detail shows Modul AI inside the mode module tabs', () => {
     assert.doesNotMatch(source, /<TabsContent value="module-ai"/);
 });
 
-test('logger detail shows a Security Cam logs tab inside the module tabs', () => {
+test('logger detail shows the camera gallery in the Security Cam module tab', () => {
     const source = readFileSync(showPath, 'utf8');
     const securityCamIndex = source.indexOf("value: 'security-cam'");
     const moduleAiIndex = source.indexOf("value: 'module-ai'");
@@ -40,16 +40,15 @@ test('logger detail shows a Security Cam logs tab inside the module tabs', () =>
         'Security Cam should sit before Modul AI',
     );
     assert.match(source, /label:\s*'Security Cam'/);
-    assert.match(source, /<SecurityCamCard\s+loggerId=\{logger\.id\}\s*\/>/);
-    assert.ok(
-        existsSync(
-            path.resolve(
-                __dirname,
-                '../../resources/js/pages/loggers/security-cam-card.tsx',
-            ),
-        ),
-        'Security Cam card must exist',
+    // The gallery replaces the Security System install card, which stays commented out.
+    assert.match(
+        source.slice(securityCamIndex, moduleAiIndex),
+        /content: \(\s*<LoggerImagesCard/,
     );
+    assert.match(source, /^\/\/ import \{ SecurityCamCard \}/m);
+    // The separate Images tab is hidden: its trigger and content are commented out.
+    const active = source.replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+    assert.doesNotMatch(active, /value="images"/);
 });
 
 test('ProtocolPanel can render extra tabs after Digital Output', () => {
